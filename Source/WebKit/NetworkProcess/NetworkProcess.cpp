@@ -569,7 +569,12 @@ void NetworkProcess::addStorageSession(PAL::SessionID sessionID, const WebsiteDa
     addResult.iterator->value = makeUnique<NetworkStorageSession>(sessionID);
 #endif
 
-    CheckedPtr { addResult.iterator->value.get() }->setCookiesVersion(parameters.networkSessionParameters.cookiesVersion);
+    CheckedPtr networkStorageSession = addResult.iterator->value.get();
+    for (auto& cookie : parameters.networkSessionParameters.apiSetCookieChanges)
+        networkStorageSession->setCookie(cookie);
+    networkStorageSession->setCookiesVersion(parameters.networkSessionParameters.cookiesVersion);
+    if (!parameters.networkSessionParameters.apiSetCookieChanges.isEmpty())
+        RefPtr { supplement<WebCookieManager>() }->startObservingCookieChanges(sessionID);
 }
 
 void NetworkProcess::addWebsiteDataStore(WebsiteDataStoreParameters&& parameters)
@@ -676,6 +681,7 @@ void NetworkProcess::destroySession(PAL::SessionID sessionID, CompletionHandler<
             stopRunLoopIfNecessary();
         });
     }
+    RefPtr { supplement<WebCookieManager>() }->stopObservingCookieChangesForSession(sessionID);
     m_networkStorageSessions.remove(sessionID);
     m_sessionsControlledByAutomation.remove(sessionID);
     if (completionHandler)

@@ -35,6 +35,7 @@
 #include <WebCore/HTTPCookieAcceptPolicy.h>
 #include <wtf/CallbackAggregator.h>
 #include <wtf/CrossThreadCopier.h>
+#include <wtf/RunLoop.h>
 
 #if PLATFORM(IOS_FAMILY)
 #include "DefaultWebBrowserChecks.h"
@@ -53,6 +54,17 @@ HTTPCookieStore::HTTPCookieStore(WebKit::WebsiteDataStore& websiteDataStore)
 HTTPCookieStore::~HTTPCookieStore()
 {
     ASSERT(m_observers.isEmptyIgnoringNullReferences());
+}
+
+void HTTPCookieStore::synchronizeAPISetCookiesIfNecessary(PAL::SessionID sessionID, bool shouldSynchronize)
+{
+    if (!shouldSynchronize)
+        return;
+
+    RunLoop::mainSingleton().dispatch([sessionID] {
+        if (RefPtr dataStore = WebsiteDataStore::existingDataStoreForSessionID(sessionID))
+            dataStore->synchronizeAPISetCookiesIfNecessary([] { });
+    });
 }
 
 #if ENABLE(APP_BOUND_DOMAINS)
@@ -86,20 +98,26 @@ void HTTPCookieStore::filterAppBoundCookies(Vector<WebCore::Cookie>&& cookies, C
 }
 
 template<typename Message>
-void HTTPCookieStore::fetchCookies(Message&& message, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler, RefPtr<WorkQueue> replyQueue)
+void HTTPCookieStore::fetchCookies(Message&& message, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler, RefPtr<WorkQueue> replyQueue, bool synchronizeAPISetCookies)
 {
     RefPtr networkProcess = networkProcessLaunchingIfNecessary();
     if (!networkProcess) {
-        if (replyQueue)
-            replyQueue->dispatch([completionHandler = WTF::move(completionHandler)]() mutable { completionHandler({ }); });
-        else
+        if (replyQueue) {
+            replyQueue->dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
+                completionHandler({ });
+            });
+        } else
             completionHandler({ });
         return;
     }
 
     if (!replyQueue) {
         // Existing main-thread path: reply lands on main, then filter on main.
-        networkProcess->sendWithAsyncReply(std::forward<Message>(message), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] (Vector<WebCore::Cookie>&& cookies) mutable {
+        networkProcess->sendWithAsyncReply(std::forward<Message>(message), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), synchronizeAPISetCookies] (Vector<WebCore::Cookie>&& cookies) mutable {
+            if (synchronizeAPISetCookies) {
+                if (RefPtr dataStore = m_owningDataStore.get())
+                    dataStore->synchronizeAPISetCookiesWithCurrentCookies(cookies);
+            }
             filterAppBoundCookies(WTF::move(cookies), WTF::move(completionHandler));
         });
         return;
@@ -110,32 +128,39 @@ void HTTPCookieStore::fetchCookies(Message&& message, CompletionHandler<void(Vec
     // dispatched on replyQueue. The filtering itself happens on replyQueue using the captured set.
     RefPtr dataStore = m_owningDataStore;
     if (!dataStore) {
-        replyQueue->dispatch([completionHandler = WTF::move(completionHandler)]() mutable { completionHandler({ }); });
+        replyQueue->dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
+            completionHandler({ });
+        });
         return;
     }
-    dataStore->getAppBoundDomains([message = std::forward<Message>(message), completionHandler = WTF::move(completionHandler), replyQueue = WTF::move(replyQueue), networkProcess = WTF::move(networkProcess)] (auto& domains) mutable {
+    dataStore->getAppBoundDomains([message = std::forward<Message>(message), completionHandler = WTF::move(completionHandler), replyQueue = WTF::move(replyQueue), networkProcess = WTF::move(networkProcess), synchronizeAPISetCookies, sessionID = m_sessionID] (auto& domains) mutable {
         HashSet<WebCore::RegistrableDomain> appBoundDomains;
         if (!domains.isEmpty() && !isFullWebBrowserOrRunningTest())
             appBoundDomains = crossThreadCopy(domains);
-        networkProcess->sendWithAsyncReplyOnDispatcher(WTF::move(message), *replyQueue, [completionHandler = WTF::move(completionHandler), appBoundDomains = WTF::move(appBoundDomains), replyQueue = protect(*replyQueue)] (Vector<WebCore::Cookie>&& cookies) mutable {
+        networkProcess->sendWithAsyncReplyOnDispatcher(WTF::move(message), *replyQueue, [completionHandler = WTF::move(completionHandler), appBoundDomains = WTF::move(appBoundDomains), replyQueue = protect(*replyQueue), synchronizeAPISetCookies, sessionID] (Vector<WebCore::Cookie>&& cookies) mutable {
             assertIsCurrent(replyQueue);
+            HTTPCookieStore::synchronizeAPISetCookiesIfNecessary(sessionID, synchronizeAPISetCookies);
             completionHandler(filterCookiesByAppBoundDomains(WTF::move(cookies), appBoundDomains));
         });
     });
 #else
     // No app-bound filtering needed. Send IPC with reply directly on replyQueue.
-    networkProcess->sendWithAsyncReplyOnDispatcher(std::forward<Message>(message), *replyQueue, WTF::move(completionHandler));
+    networkProcess->sendWithAsyncReplyOnDispatcher(std::forward<Message>(message), *replyQueue, [completionHandler = WTF::move(completionHandler), replyQueue = protect(*replyQueue), synchronizeAPISetCookies, sessionID = m_sessionID] (Vector<WebCore::Cookie>&& cookies) mutable {
+        assertIsCurrent(replyQueue);
+        HTTPCookieStore::synchronizeAPISetCookiesIfNecessary(sessionID, synchronizeAPISetCookies);
+        completionHandler(WTF::move(cookies));
+    });
 #endif
 }
 
 void HTTPCookieStore::cookies(CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler, RefPtr<WorkQueue> replyQueue)
 {
-    fetchCookies(Messages::WebCookieManager::GetAllCookies(m_sessionID), WTF::move(completionHandler), WTF::move(replyQueue));
+    fetchCookies(Messages::WebCookieManager::GetAllCookies(m_sessionID), WTF::move(completionHandler), WTF::move(replyQueue), true);
 }
 
 void HTTPCookieStore::cookiesForURL(WTF::URL&& url, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler, RefPtr<WorkQueue> replyQueue)
 {
-    fetchCookies(Messages::WebCookieManager::GetCookies(m_sessionID, WTF::move(url)), WTF::move(completionHandler), WTF::move(replyQueue));
+    fetchCookies(Messages::WebCookieManager::GetCookies(m_sessionID, WTF::move(url)), WTF::move(completionHandler), WTF::move(replyQueue), false);
 }
 
 void HTTPCookieStore::setCookies(Vector<WebCore::Cookie>&& cookies, CompletionHandler<void()>&& completionHandler)
@@ -150,6 +175,11 @@ void HTTPCookieStore::setCookies(Vector<WebCore::Cookie>&& cookies, CompletionHa
 
 void HTTPCookieStore::deleteCookie(const WebCore::Cookie& cookie, CompletionHandler<void()>&& completionHandler)
 {
+    if (RefPtr dataStore = m_owningDataStore.get()) {
+        if (dataStore->removeAPISetCookie(cookie))
+            dataStore->addAPISetCookieTombstone(cookie);
+    }
+
     if (RefPtr networkProcess = networkProcessIfExists())
         networkProcess->sendWithAsyncReply(Messages::WebCookieManager::DeleteCookie(m_sessionID, cookie), WTF::move(completionHandler));
     else
@@ -161,6 +191,7 @@ void HTTPCookieStore::deleteAllCookies(CompletionHandler<void()>&& completionHan
     auto callbackAggregator = CallbackAggregator::create(WTF::move(completionHandler));
 
     if (RefPtr dataStore = m_owningDataStore.get()) {
+        dataStore->removeAllAPISetCookies();
         for (auto& processPool : dataStore->processPools()) {
             processPool->forEachProcessForSession(m_sessionID, [&](auto& process) {
                 if (!process.canSendMessage())
@@ -175,10 +206,20 @@ void HTTPCookieStore::deleteAllCookies(CompletionHandler<void()>&& completionHan
 
 void HTTPCookieStore::deleteCookiesForHostnames(const Vector<WTF::String>& hostnames, CompletionHandler<void()>&& completionHandler)
 {
-    if (RefPtr networkProcess = networkProcessIfExists())
-        networkProcess->sendWithAsyncReply(Messages::WebCookieManager::DeleteCookiesForHostnames(m_sessionID, hostnames), WTF::move(completionHandler));
-    else
+    RefPtr dataStore = m_owningDataStore.get();
+    if (RefPtr networkProcess = networkProcessIfExists()) {
+        networkProcess->sendWithAsyncReply(Messages::WebCookieManager::DeleteCookiesForHostnames(m_sessionID, hostnames), [dataStore = WTF::move(dataStore), completionHandler = WTF::move(completionHandler)]() mutable {
+            if (dataStore) {
+                dataStore->pruneAPISetCookiesIfNecessary(WTF::move(completionHandler));
+                return;
+            }
+            completionHandler();
+        });
+    } else {
+        if (dataStore)
+            dataStore->removeAPISetCookiesForHostnames(hostnames);
         completionHandler();
+    }
 }
 
 void HTTPCookieStore::setHTTPCookieAcceptPolicy(WebCore::HTTPCookieAcceptPolicy policy, CompletionHandler<void()>&& completionHandler)

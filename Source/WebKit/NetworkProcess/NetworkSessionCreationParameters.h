@@ -29,6 +29,7 @@
 #include "TimeBasedEvictionMode.h"
 #include "UnifiedOriginStorageLevel.h"
 #include "WebPushDaemonConnectionConfiguration.h"
+#include <WebCore/Cookie.h>
 #include <WebCore/NetworkStorageSession.h>
 #include <WebCore/SecurityOriginData.h>
 #include <pal/SessionID.h>
@@ -108,6 +109,7 @@ struct NetworkSessionCreationParameters {
     bool isOptInCookiePartitioningEnabled { false };
     bool shouldSendPrivateTokenIPCForTesting { false };
     uint64_t cookiesVersion { 0 };
+    Vector<WebCore::Cookie> apiSetCookieChanges;
 
     UnifiedOriginStorageLevel unifiedOriginStorageLevel { UnifiedOriginStorageLevel::Standard };
     uint64_t perOriginStorageQuota;

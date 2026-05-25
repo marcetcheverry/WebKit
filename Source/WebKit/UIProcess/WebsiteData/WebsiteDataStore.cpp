@@ -60,6 +60,7 @@
 #include "WebsiteDataFetchOption.h"
 #include "WebsiteDataStoreClient.h"
 #include "WebsiteDataStoreParameters.h"
+#include <WebCore/Cookie.h>
 #include <WebCore/CredentialStorage.h>
 #include <WebCore/DatabaseTracker.h>
 #include <WebCore/HTMLMediaElement.h>
@@ -108,6 +109,44 @@
 #endif // ENABLE(WEB_AUTHN)
 
 namespace WebKit {
+
+static bool cookieHasExpired(const WebCore::Cookie& cookie)
+{
+    return cookie.expires && *cookie.expires <= WallTime::now().secondsSinceEpoch().milliseconds();
+}
+
+static bool cookieKeysAreEqual(const WebCore::Cookie& a, const WebCore::Cookie& b)
+{
+    return a.isKeyEqual(b) && a.partitionKey == b.partitionKey;
+}
+
+static WebCore::Cookie tombstoneForCookie(const WebCore::Cookie& cookie)
+{
+    auto tombstone = cookie.isolatedCopy();
+    tombstone.value = emptyString();
+    tombstone.expires = 0;
+    tombstone.session = false;
+    return tombstone;
+}
+
+static const WebCore::Cookie* findValidCookieWithSameKey(const Vector<WebCore::Cookie>& cookies, const WebCore::Cookie& cookie)
+{
+    for (auto& currentCookie : cookies) {
+        if (cookieKeysAreEqual(cookie, currentCookie) && !cookieHasExpired(currentCookie))
+            return &currentCookie;
+    }
+    return nullptr;
+}
+
+static bool hostnamesContainCookieDomain(const HashSet<String>& hostnames, const String& domain)
+{
+    auto normalizedDomain = domain.convertToASCIILowercase();
+    if (hostnames.contains(normalizedDomain))
+        return true;
+    if (normalizedDomain.startsWith('.'))
+        return hostnames.contains(normalizedDomain.substring(1));
+    return hostnames.contains(makeString('.', normalizedDomain));
+}
 
 static bool allowsWebsiteDataRecordsForAllOrigins;
 void WebsiteDataStore::allowWebsiteDataRecordsForAllOrigins()
@@ -949,7 +988,12 @@ void WebsiteDataStore::removeData(OptionSet<WebsiteDataType> dataTypes, WallTime
         }
     }
 
-    removeDataInNetworkProcess(networkProcessAccessType, dataTypes, modifiedSince, [callbackAggregator] { });
+    if (dataTypes.contains(WebsiteDataType::Cookies)) {
+        removeDataInNetworkProcess(networkProcessAccessType, dataTypes, modifiedSince, [this, protectedThis = Ref { *this }, callbackAggregator, modifiedSince] {
+            removeAPISetCookiesModifiedSince(modifiedSince);
+        });
+    } else
+        removeDataInNetworkProcess(networkProcessAccessType, dataTypes, modifiedSince, [callbackAggregator] { });
 
     if (dataTypes.contains(WebsiteDataType::DeviceIdHashSalt) || (dataTypes.contains(WebsiteDataType::Cookies)))
         protect(ensureDeviceIdHashSaltStorage())->deleteDeviceIdHashSaltOriginsModifiedSince(modifiedSince, [callbackAggregator] { });
@@ -1036,7 +1080,12 @@ void WebsiteDataStore::removeData(OptionSet<WebsiteDataType> dataTypes, const Ve
                 registrableDomains.appendRange(dataRecord.resourceLoadStatisticsRegistrableDomains.begin(), dataRecord.resourceLoadStatisticsRegistrableDomains.end());
             }
 
-            protect(networkProcess())->deleteWebsiteDataForOrigins(m_sessionID, dataTypes, origins, cookieHostNames, HSTSCacheHostNames, registrableDomains, [callbackAggregator, processPool] { });
+            protect(networkProcess())->deleteWebsiteDataForOrigins(m_sessionID, dataTypes, origins, cookieHostNames, HSTSCacheHostNames, registrableDomains, [this, protectedThis = Ref { *this }, callbackAggregator, processPool, shouldPruneAPISetCookies = dataTypes.contains(WebsiteDataType::Cookies)] {
+                if (shouldPruneAPISetCookies) {
+                    pruneAPISetCookiesIfNecessary([callbackAggregator, processPool] { });
+                    return;
+                }
+            });
         }
     }
 
@@ -2232,6 +2281,7 @@ WebsiteDataStoreParameters WebsiteDataStore::parameters()
     networkSessionParameters.isOptInCookiePartitioningEnabled = computeIsOptInCookiePartitioningEnabled();
 #endif
     networkSessionParameters.cookiesVersion = cookiesVersion();
+    networkSessionParameters.apiSetCookieChanges = apiSetCookieChangesForNetworkProcess();
     networkSessionParameters.unifiedOriginStorageLevel = m_configuration->unifiedOriginStorageLevel();
     networkSessionParameters.perOriginStorageQuota = perOriginStorageQuota();
     networkSessionParameters.originQuotaRatio = originQuotaRatio();
@@ -2951,7 +3001,220 @@ void WebsiteDataStore::resetResourceMonitorThrottlerForTesting(CompletionHandler
 
 void WebsiteDataStore::setCookies(Vector<WebCore::Cookie>&& cookies, CompletionHandler<void()>&& completionHandler)
 {
-    protect(networkProcess())->sendWithAsyncReply(Messages::WebCookieManager::SetCookie(m_sessionID, WTF::move(cookies), ++m_cookiesVersion), WTF::move(completionHandler));
+    for (auto& cookie : cookies) {
+        bool removedAPISetCookie = removeAPISetCookie(cookie);
+        if (!cookieHasExpired(cookie)) {
+            removeAPISetCookieTombstone(cookie);
+            m_apiSetCookies.append(cookie.isolatedCopy());
+        } else if (removedAPISetCookie)
+            addAPISetCookieTombstone(cookie);
+    }
+    updateAPISetCookieChangeObservation();
+
+    auto cookiesVersion = ++m_cookiesVersion;
+    protect(networkProcess())->sendWithAsyncReply(Messages::WebCookieManager::SetCookie(m_sessionID, WTF::move(cookies), cookiesVersion), WTF::move(completionHandler));
+}
+
+bool WebsiteDataStore::removeAPISetCookie(const WebCore::Cookie& cookie)
+{
+    auto removedCount = m_apiSetCookies.removeAllMatching([&cookie](auto& existingCookie) {
+        return cookieKeysAreEqual(existingCookie, cookie);
+    });
+    return removedCount;
+}
+
+void WebsiteDataStore::removeAPISetCookieTombstone(const WebCore::Cookie& cookie)
+{
+    m_apiSetCookieTombstones.removeAllMatching([&cookie](auto& existingCookie) {
+        return cookieKeysAreEqual(existingCookie, cookie);
+    });
+}
+
+void WebsiteDataStore::addAPISetCookieTombstone(const WebCore::Cookie& cookie)
+{
+    removeAPISetCookieTombstone(cookie);
+    m_apiSetCookieTombstones.append(tombstoneForCookie(cookie));
+    updateAPISetCookieChangeObservation();
+}
+
+Vector<WebCore::Cookie> WebsiteDataStore::apiSetCookieChangesForNetworkProcess() const
+{
+    Vector<WebCore::Cookie> cookieChanges;
+    cookieChanges.reserveInitialCapacity(m_apiSetCookieTombstones.size() + m_apiSetCookies.size());
+    for (auto& cookie : m_apiSetCookieTombstones)
+        cookieChanges.append(cookie.isolatedCopy());
+    for (auto& cookie : m_apiSetCookies) {
+        if (!cookieHasExpired(cookie))
+            cookieChanges.append(cookie.isolatedCopy());
+    }
+    return cookieChanges;
+}
+
+void WebsiteDataStore::removeAPISetCookiesModifiedSince(WallTime modifiedSince)
+{
+    auto modifiedSinceMilliseconds = modifiedSince.secondsSinceEpoch().milliseconds();
+    m_apiSetCookies.removeAllMatching([modifiedSinceMilliseconds](auto& cookie) {
+        return cookie.created >= modifiedSinceMilliseconds;
+    });
+    m_apiSetCookieTombstones.removeAllMatching([modifiedSinceMilliseconds](auto& cookie) {
+        return cookie.created >= modifiedSinceMilliseconds;
+    });
+    updateAPISetCookieChangeObservation();
+}
+
+void WebsiteDataStore::removeAPISetCookiesForHostnames(const Vector<String>& hostnames)
+{
+    HashSet<String> hostnamesSet;
+    for (auto& hostname : hostnames)
+        hostnamesSet.add(hostname.convertToASCIILowercase());
+
+    m_apiSetCookies.removeAllMatching([&hostnamesSet](auto& cookie) {
+        return hostnamesContainCookieDomain(hostnamesSet, cookie.domain);
+    });
+    m_apiSetCookieTombstones.removeAllMatching([&hostnamesSet](auto& cookie) {
+        return hostnamesContainCookieDomain(hostnamesSet, cookie.domain);
+    });
+    updateAPISetCookieChangeObservation();
+}
+
+void WebsiteDataStore::removeAllAPISetCookies()
+{
+    m_apiSetCookies.clear();
+    m_apiSetCookieTombstones.clear();
+    updateAPISetCookieChangeObservation();
+}
+
+void WebsiteDataStore::cookiesDidChange()
+{
+    synchronizeAPISetCookiesIfNecessary([protectedCookieStore = Ref { cookieStore() }] {
+        protectedCookieStore->cookiesDidChange();
+    });
+}
+
+void WebsiteDataStore::pruneAPISetCookiesWithCurrentCookies(const Vector<WebCore::Cookie>& cookies)
+{
+    if (m_apiSetCookies.isEmpty() && m_apiSetCookieTombstones.isEmpty())
+        return;
+
+    Vector<WebCore::Cookie> prunedAPISetCookies;
+    for (auto& tombstone : m_apiSetCookieTombstones) {
+        if (auto* currentCookie = findValidCookieWithSameKey(cookies, tombstone)) {
+            prunedAPISetCookies.removeAllMatching([&tombstone](auto& existingCookie) {
+                return cookieKeysAreEqual(existingCookie, tombstone);
+            });
+            prunedAPISetCookies.append(currentCookie->isolatedCopy());
+        }
+    }
+
+    for (auto& apiSetCookie : m_apiSetCookies) {
+        if (cookieHasExpired(apiSetCookie))
+            continue;
+
+        if (auto* currentCookie = findValidCookieWithSameKey(cookies, apiSetCookie)) {
+            prunedAPISetCookies.removeAllMatching([&apiSetCookie](auto& existingCookie) {
+                return cookieKeysAreEqual(existingCookie, apiSetCookie);
+            });
+            prunedAPISetCookies.append(currentCookie->isolatedCopy());
+        }
+    }
+
+    m_apiSetCookies = WTF::move(prunedAPISetCookies);
+    m_apiSetCookieTombstones.clear();
+    updateAPISetCookieChangeObservation();
+}
+
+void WebsiteDataStore::pruneAPISetCookiesIfNecessary(CompletionHandler<void()>&& completionHandler)
+{
+    if (m_apiSetCookies.isEmpty() && m_apiSetCookieTombstones.isEmpty())
+        return completionHandler();
+
+    RefPtr networkProcess = networkProcessIfExists();
+    if (!networkProcess)
+        return completionHandler();
+
+    networkProcess->sendWithAsyncReply(Messages::WebCookieManager::GetAllCookies(m_sessionID), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)](Vector<WebCore::Cookie>&& cookies) mutable {
+        pruneAPISetCookiesWithCurrentCookies(cookies);
+        completionHandler();
+    });
+}
+
+void WebsiteDataStore::synchronizeAPISetCookiesWithCurrentCookies(const Vector<WebCore::Cookie>& cookies)
+{
+    if (m_apiSetCookies.isEmpty() && m_apiSetCookieTombstones.isEmpty())
+        return;
+
+    Vector<WebCore::Cookie> synchronizedAPISetCookies;
+    Vector<WebCore::Cookie> synchronizedAPISetCookieTombstones;
+    for (auto& tombstone : m_apiSetCookieTombstones) {
+        if (auto* currentCookie = findValidCookieWithSameKey(cookies, tombstone)) {
+            synchronizedAPISetCookies.removeAllMatching([&tombstone](auto& existingCookie) {
+                return cookieKeysAreEqual(existingCookie, tombstone);
+            });
+            synchronizedAPISetCookies.append(currentCookie->isolatedCopy());
+            continue;
+        }
+        synchronizedAPISetCookieTombstones.append(tombstone.isolatedCopy());
+    }
+
+    for (auto& apiSetCookie : m_apiSetCookies) {
+        if (cookieHasExpired(apiSetCookie))
+            continue;
+
+        if (auto* currentCookie = findValidCookieWithSameKey(cookies, apiSetCookie)) {
+            synchronizedAPISetCookies.removeAllMatching([&apiSetCookie](auto& existingCookie) {
+                return cookieKeysAreEqual(existingCookie, apiSetCookie);
+            });
+            synchronizedAPISetCookies.append(currentCookie->isolatedCopy());
+            synchronizedAPISetCookieTombstones.removeAllMatching([&apiSetCookie](auto& existingCookie) {
+                return cookieKeysAreEqual(existingCookie, apiSetCookie);
+            });
+            continue;
+        }
+
+        synchronizedAPISetCookieTombstones.removeAllMatching([&apiSetCookie](auto& existingCookie) {
+            return cookieKeysAreEqual(existingCookie, apiSetCookie);
+        });
+        synchronizedAPISetCookieTombstones.append(tombstoneForCookie(apiSetCookie));
+    }
+
+    m_apiSetCookies = WTF::move(synchronizedAPISetCookies);
+    m_apiSetCookieTombstones = WTF::move(synchronizedAPISetCookieTombstones);
+    updateAPISetCookieChangeObservation();
+}
+
+void WebsiteDataStore::synchronizeAPISetCookiesIfNecessary(CompletionHandler<void()>&& completionHandler)
+{
+    if (m_apiSetCookies.isEmpty() && m_apiSetCookieTombstones.isEmpty())
+        return completionHandler();
+
+    RefPtr networkProcess = networkProcessIfExists();
+    if (!networkProcess)
+        return completionHandler();
+
+    networkProcess->sendWithAsyncReply(Messages::WebCookieManager::GetAllCookies(m_sessionID), [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)](Vector<WebCore::Cookie>&& cookies) mutable {
+        synchronizeAPISetCookiesWithCurrentCookies(cookies);
+        completionHandler();
+    });
+}
+
+void WebsiteDataStore::updateAPISetCookieChangeObservation()
+{
+    if (m_apiSetCookies.isEmpty() && m_apiSetCookieTombstones.isEmpty()) {
+        if (!m_isObservingAPISetCookieChanges)
+            return;
+
+        m_isObservingAPISetCookieChanges = false;
+        if (RefPtr networkProcess = networkProcessIfExists())
+            networkProcess->send(Messages::WebCookieManager::StopObservingCookieChanges(m_sessionID), 0);
+        return;
+    }
+
+    if (m_isObservingAPISetCookieChanges)
+        return;
+
+    m_isObservingAPISetCookieChanges = true;
+    if (RefPtr networkProcess = networkProcessIfExists())
+        networkProcess->send(Messages::WebCookieManager::StartObservingCookieChanges(m_sessionID), 0);
 }
 
 void WebsiteDataStore::setStorageAccessPermissionForTesting(bool granted, WebPageProxyIdentifier webPageProxyID, const String& topFrame, const String& subFrame, CompletionHandler<void()>&& completionHandler)

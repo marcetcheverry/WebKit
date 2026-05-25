@@ -523,6 +523,7 @@ public:
     bool isRemovingData() const { return!!m_removeDataTaskCounter.value(); }
     uint64_t cookiesVersion() const { return m_cookiesVersion; }
     void setCookies(Vector<WebCore::Cookie>&&, CompletionHandler<void()>&&);
+    void cookiesDidChange();
 
     void setStorageAccessPermissionForTesting(bool, WebPageProxyIdentifier, const String& topFrameDomain, const String& subFrameDomain, CompletionHandler<void()>&&);
     void clearStorageAccessForTesting(CompletionHandler<void()>&&);
@@ -536,6 +537,8 @@ public:
     void fetchEnhancedSecurityOnlyDomains(CompletionHandler<void(HashSet<WebCore::RegistrableDomain>&&)>&&);
 
 private:
+    friend class API::HTTPCookieStore;
+
     enum class ForceReinitialization : bool { No, Yes };
 #if ENABLE(APP_BOUND_DOMAINS)
     void initializeAppBoundDomains(ForceReinitialization = ForceReinitialization::No);
@@ -544,6 +547,19 @@ private:
     void initializeManagedDomains(ForceReinitialization = ForceReinitialization::No);
 
     void fetchDataAndApply(OptionSet<WebsiteDataType>, OptionSet<WebsiteDataFetchOption>, Ref<WorkQueue>&&, Function<void(Vector<WebsiteDataRecord>)>&& apply);
+
+    bool removeAPISetCookie(const WebCore::Cookie&);
+    void removeAPISetCookieTombstone(const WebCore::Cookie&);
+    void addAPISetCookieTombstone(const WebCore::Cookie&);
+    Vector<WebCore::Cookie> apiSetCookieChangesForNetworkProcess() const;
+    void removeAPISetCookiesModifiedSince(WallTime);
+    void removeAPISetCookiesForHostnames(const Vector<String>&);
+    void removeAllAPISetCookies();
+    void pruneAPISetCookiesWithCurrentCookies(const Vector<WebCore::Cookie>&);
+    void pruneAPISetCookiesIfNecessary(CompletionHandler<void()>&&);
+    void synchronizeAPISetCookiesWithCurrentCookies(const Vector<WebCore::Cookie>&);
+    void synchronizeAPISetCookiesIfNecessary(CompletionHandler<void()>&&);
+    void updateAPISetCookieChangeObservation();
 
     void platformInitialize();
     void NODELETE platformDestroy();
@@ -702,6 +718,9 @@ private:
 
     RemoveDataTaskCounter m_removeDataTaskCounter;
     uint64_t m_cookiesVersion { 0 };
+    Vector<WebCore::Cookie> m_apiSetCookies;
+    Vector<WebCore::Cookie> m_apiSetCookieTombstones;
+    bool m_isObservingAPISetCookieChanges { false };
 } SWIFT_SHARED_REFERENCE(refDataStore, derefDataStore) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
 
 }

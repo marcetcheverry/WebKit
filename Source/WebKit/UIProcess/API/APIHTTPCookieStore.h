@@ -101,7 +101,8 @@ private:
     WebKit::NetworkProcessProxy* networkProcessLaunchingIfNecessary();
 
     template<typename Message>
-    void fetchCookies(Message&&, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&&, RefPtr<WTF::WorkQueue> replyQueue);
+    void fetchCookies(Message&&, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&&, RefPtr<WTF::WorkQueue> replyQueue, bool synchronizeAPISetCookies);
+    static void synchronizeAPISetCookiesIfNecessary(PAL::SessionID, bool);
 
     PAL::SessionID m_sessionID;
     WeakPtr<WebKit::WebsiteDataStore> m_owningDataStore;

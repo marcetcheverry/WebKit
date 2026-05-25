@@ -131,12 +131,6 @@ void WebCookieManager::setCookie(PAL::SessionID sessionID, const Vector<Cookie>&
         for (auto& cookie : cookies)
             storageSession->setCookie(cookie);
         storageSession->setCookiesVersion(cookiesVersion);
-#if PLATFORM(COCOA)
-        if (!sessionID.isEphemeral()) {
-            saveCookies(storageSession->nsCookieStorage().get(), WTF::move(completionHandler));
-            return;
-        }
-#endif
     } else
         RELEASE_LOG_ERROR(Storage, "%p - WebCookieManager::setCookie failed to set cookies and version (%" PRIu64 ") for session %" PRIu64, this, cookiesVersion, sessionID.toUInt64());
     completionHandler();
@@ -158,6 +152,9 @@ void WebCookieManager::notifyCookiesDidChange(PAL::SessionID sessionID)
 void WebCookieManager::startObservingCookieChanges(PAL::SessionID sessionID)
 {
     if (CheckedPtr storageSession = m_process->storageSession(sessionID)) {
+        auto result = m_cookieChangeObserverCounts.add(sessionID, 0);
+        if (result.iterator->value++)
+            return;
         WebCore::startObservingCookieChanges(*storageSession, [weakThis = WeakPtr { *this }, sessionID] {
             if (RefPtr protectedThis = weakThis.get())
                 protectedThis->notifyCookiesDidChange(sessionID);
@@ -167,6 +164,24 @@ void WebCookieManager::startObservingCookieChanges(PAL::SessionID sessionID)
 
 void WebCookieManager::stopObservingCookieChanges(PAL::SessionID sessionID)
 {
+    auto iterator = m_cookieChangeObserverCounts.find(sessionID);
+    if (iterator == m_cookieChangeObserverCounts.end())
+        return;
+
+    ASSERT(iterator->value);
+    if (--iterator->value)
+        return;
+    m_cookieChangeObserverCounts.remove(iterator);
+
+    if (CheckedPtr storageSession = m_process->storageSession(sessionID))
+        WebCore::stopObservingCookieChanges(*storageSession);
+}
+
+void WebCookieManager::stopObservingCookieChangesForSession(PAL::SessionID sessionID)
+{
+    if (!m_cookieChangeObserverCounts.remove(sessionID))
+        return;
+
     if (CheckedPtr storageSession = m_process->storageSession(sessionID))
         WebCore::stopObservingCookieChanges(*storageSession);
 }

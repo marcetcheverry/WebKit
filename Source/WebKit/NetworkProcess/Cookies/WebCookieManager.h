@@ -30,6 +30,7 @@
 #include <pal/SessionID.h>
 #include <stdint.h>
 #include <wtf/Forward.h>
+#include <wtf/HashMap.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WallTime.h>
@@ -69,6 +70,9 @@ public:
 #endif
 
     void notifyCookiesDidChange(PAL::SessionID);
+    void startObservingCookieChanges(PAL::SessionID);
+    void stopObservingCookieChanges(PAL::SessionID);
+    void stopObservingCookieChangesForSession(PAL::SessionID);
 
 private:
     // IPC::MessageReceiver
@@ -93,10 +97,8 @@ private:
     void replaceCookies(PAL::SessionID, const Vector<WebCore::Cookie>&, CompletionHandler<void()>&&);
 #endif
 
-    void startObservingCookieChanges(PAL::SessionID);
-    void stopObservingCookieChanges(PAL::SessionID);
-
     WeakRef<NetworkProcess> m_process;
+    HashMap<PAL::SessionID, unsigned> m_cookieChangeObserverCounts;
 };
 
 #if PLATFORM(COCOA)

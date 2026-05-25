@@ -1939,7 +1939,7 @@ void NetworkProcessProxy::applicationWillEnterForeground()
 void NetworkProcessProxy::cookiesDidChange(PAL::SessionID sessionID)
 {
     if (RefPtr websiteDataStore = websiteDataStoreFromSessionID(sessionID))
-        protect(websiteDataStore->cookieStore())->cookiesDidChange();
+        websiteDataStore->cookiesDidChange();
 }
 
 void NetworkProcessProxy::notifyMediaStreamingActivity(bool activity)
