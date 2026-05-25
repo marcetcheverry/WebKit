@@ -268,7 +268,7 @@ void NetworkProcess::didClose(IPC::Connection&)
         protectedThis->stopRunLoopIfNecessary();
     });
 
-    flushDirtyCookieStorage([callbackAggregator] { });
+    clearPendingCookieStorageFlushes();
 
     forEachNetworkSession([protectedThis = Ref { *this }, callbackAggregator = WTF::move(callbackAggregator)](auto& session) {
         protectedThis->platformFlushCookies(session.sessionID(), [callbackAggregator] { });
@@ -585,6 +585,12 @@ void NetworkProcess::markCookieStorageDirty(PAL::SessionID sessionID)
     m_dirtyCookieStorageSessions.add(sessionID);
     if (!m_cookieStorageFlushTimer.isActive())
         m_cookieStorageFlushTimer.startOneShot(cookieStorageFlushDelay);
+}
+
+void NetworkProcess::clearPendingCookieStorageFlushes()
+{
+    m_cookieStorageFlushTimer.stop();
+    m_dirtyCookieStorageSessions.clear();
 }
 
 void NetworkProcess::flushDirtyCookieStorage(CompletionHandler<void()>&& completionHandler)
@@ -2599,7 +2605,7 @@ void NetworkProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime e
     
     WebResourceLoadStatisticsStore::suspend([callbackAggregator] { });
     PCM::PersistentStore::prepareForProcessToSuspend([callbackAggregator] { });
-    flushDirtyCookieStorage([callbackAggregator] { });
+    clearPendingCookieStorageFlushes();
 
     forEachNetworkSession([&] (auto& session) {
         platformFlushCookies(session.sessionID(), [callbackAggregator] { });
