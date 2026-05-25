@@ -472,6 +472,11 @@ static bool setCookieAndWait(WKWebsiteDataStore *dataStore, NSHTTPCookie *cookie
     return TestWebKitAPI::Util::runFor(&done, 30_s);
 }
 
+static void waitForCFNetworkCookieStorageSync()
+{
+    TestWebKitAPI::Util::runFor(15_s);
+}
+
 static bool deleteCookieAndWait(WKWebsiteDataStore *dataStore, NSHTTPCookie *cookie)
 {
     __block bool done = false;
@@ -994,6 +999,7 @@ static bool runAPICookieTopLevelReloadAfterNetworkProcessCrash(WKWebsiteDataStor
     });
     if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie().get()))
         return false;
+    waitForCFNetworkCookieStorageSync();
 
     bool networkProcessCrashed = false;
     RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
@@ -1035,6 +1041,7 @@ static bool runAPICookieFetchAfterNetworkProcessCrash(WKWebsiteDataStore *dataSt
     });
     if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie().get()))
         return false;
+    waitForCFNetworkCookieStorageSync();
 
     bool networkProcessCrashed = false;
     RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);

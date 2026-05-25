@@ -83,8 +83,7 @@ void WebCookieManager::deleteCookiesForHostnames(PAL::SessionID sessionID, const
     if (!storageSession)
         return completionHandler();
 
-    storageSession->deleteCookiesForHostnames(hostnames, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->markCookieStorageDirty(sessionID);
+    storageSession->deleteCookiesForHostnames(hostnames, [completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler();
     });
 }
@@ -95,8 +94,7 @@ void WebCookieManager::deleteAllCookies(PAL::SessionID sessionID, CompletionHand
     if (!storageSession)
         return completionHandler();
 
-    storageSession->deleteAllCookies([protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->markCookieStorageDirty(sessionID);
+    storageSession->deleteAllCookies([completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler();
     });
 }
@@ -107,8 +105,7 @@ void WebCookieManager::deleteCookie(PAL::SessionID sessionID, const Cookie& cook
     if (!storageSession)
         return completionHandler();
 
-    storageSession->deleteCookie(cookie, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->markCookieStorageDirty(sessionID);
+    storageSession->deleteCookie(cookie, [completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler();
     });
 }
@@ -119,8 +116,7 @@ void WebCookieManager::deleteAllCookiesModifiedSince(PAL::SessionID sessionID, W
     if (!storageSession)
         return completionHandler();
 
-    storageSession->deleteAllCookiesModifiedSince(time, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->markCookieStorageDirty(sessionID);
+    storageSession->deleteAllCookiesModifiedSince(time, [completionHandler = WTF::move(completionHandler)]() mutable {
         completionHandler();
     });
 }
@@ -154,7 +150,6 @@ void WebCookieManager::setCookie(PAL::SessionID sessionID, const Vector<Cookie>&
         storageSession->setCookie(cookie);
     storageSession->setCookiesVersion(cookiesVersion);
 
-    protect(m_process)->markCookieStorageDirty(sessionID);
     completionHandler();
 }
 
@@ -165,7 +160,6 @@ void WebCookieManager::setCookies(PAL::SessionID sessionID, const Vector<Cookie>
         return completionHandler();
 
     storageSession->setCookies(cookies, url, mainDocumentURL);
-    protect(m_process)->markCookieStorageDirty(sessionID);
     completionHandler();
 }
 

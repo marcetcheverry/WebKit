@@ -151,8 +151,6 @@
 namespace WebKit {
 using namespace WebCore;
 
-static constexpr Seconds cookieStorageFlushDelay = 1_s;
-
 static void callExitSoon(IPC::Connection*)
 {
     // If the connection has been closed and we haven't responded in the main thread for 10 seconds
@@ -177,7 +175,6 @@ Ref<NetworkProcess> NetworkProcess::create(AuxiliaryProcessInitializationParamet
 
 NetworkProcess::NetworkProcess(AuxiliaryProcessInitializationParameters&& parameters)
     : m_downloadManager(*this)
-    , m_cookieStorageFlushTimer(RunLoop::mainSingleton(), "NetworkProcess::CookieStorageFlushTimer"_s, this, &NetworkProcess::cookieStorageFlushTimerFired)
 #if HAVE(LSDATABASECONTEXT)
     , m_launchServicesDatabaseObserver(LaunchServicesDatabaseObserver::create())
 #endif
@@ -267,8 +264,6 @@ void NetworkProcess::didClose(IPC::Connection&)
         protectedThis->m_didSyncCookiesForClose = true;
         protectedThis->stopRunLoopIfNecessary();
     });
-
-    clearPendingCookieStorageFlushes();
 
     forEachNetworkSession([protectedThis = Ref { *this }, callbackAggregator = WTF::move(callbackAggregator)](auto& session) {
         protectedThis->platformFlushCookies(session.sessionID(), [callbackAggregator] { });
@@ -575,40 +570,6 @@ void NetworkProcess::addStorageSession(PAL::SessionID sessionID, const WebsiteDa
 #endif
 
     CheckedPtr { addResult.iterator->value.get() }->setCookiesVersion(parameters.networkSessionParameters.cookiesVersion);
-}
-
-void NetworkProcess::markCookieStorageDirty(PAL::SessionID sessionID)
-{
-    if (sessionID.isEphemeral())
-        return;
-
-    m_dirtyCookieStorageSessions.add(sessionID);
-    if (!m_cookieStorageFlushTimer.isActive())
-        m_cookieStorageFlushTimer.startOneShot(cookieStorageFlushDelay);
-}
-
-void NetworkProcess::clearPendingCookieStorageFlushes()
-{
-    m_cookieStorageFlushTimer.stop();
-    m_dirtyCookieStorageSessions.clear();
-}
-
-void NetworkProcess::flushDirtyCookieStorage(CompletionHandler<void()>&& completionHandler)
-{
-    m_cookieStorageFlushTimer.stop();
-
-    auto dirtyCookieStorageSessions = std::exchange(m_dirtyCookieStorageSessions, { });
-    if (dirtyCookieStorageSessions.isEmpty())
-        return completionHandler();
-
-    auto callbackAggregator = CallbackAggregator::create(WTF::move(completionHandler));
-    for (auto sessionID : dirtyCookieStorageSessions)
-        platformFlushCookies(sessionID, [callbackAggregator] { });
-}
-
-void NetworkProcess::cookieStorageFlushTimerFired()
-{
-    flushDirtyCookieStorage([] { });
 }
 
 void NetworkProcess::addWebsiteDataStore(WebsiteDataStoreParameters&& parameters)
@@ -2605,8 +2566,6 @@ void NetworkProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime e
     
     WebResourceLoadStatisticsStore::suspend([callbackAggregator] { });
     PCM::PersistentStore::prepareForProcessToSuspend([callbackAggregator] { });
-    clearPendingCookieStorageFlushes();
-
     forEachNetworkSession([&] (auto& session) {
         platformFlushCookies(session.sessionID(), [callbackAggregator] { });
         session.storageManager().suspend([callbackAggregator] { });
@@ -2618,7 +2577,9 @@ void NetworkProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime e
 
 void NetworkProcess::applicationDidEnterBackground()
 {
-    flushDirtyCookieStorage([] { });
+    forEachNetworkSession([&] (auto& session) {
+        platformFlushCookies(session.sessionID(), [] { });
+    });
     m_downloadManager.applicationDidEnterBackground();
 }
 
@@ -2997,10 +2958,6 @@ void NetworkProcess::initializeSandbox(const AuxiliaryProcessInitializationParam
 
 void NetworkProcess::flushCookies(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
-    m_dirtyCookieStorageSessions.remove(sessionID);
-    if (m_dirtyCookieStorageSessions.isEmpty())
-        m_cookieStorageFlushTimer.stop();
-
     completionHandler();
 }
 
