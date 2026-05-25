@@ -232,6 +232,10 @@ void NetworkProcess::setSharedHTTPCookieStorage(const Vector<uint8_t>& identifie
 
 void NetworkProcess::flushCookies(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
+    m_dirtyCookieStorageSessions.remove(sessionID);
+    if (m_dirtyCookieStorageSessions.isEmpty())
+        m_cookieStorageFlushTimer.stop();
+
     platformFlushCookies(sessionID, WTF::move(completionHandler));
 }
 

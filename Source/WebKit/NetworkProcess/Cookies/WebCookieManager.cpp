@@ -84,7 +84,8 @@ void WebCookieManager::deleteCookiesForHostnames(PAL::SessionID sessionID, const
         return completionHandler();
 
     storageSession->deleteCookiesForHostnames(hostnames, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+        protectedThis->m_process->markCookieStorageDirty(sessionID);
+        completionHandler();
     });
 }
 
@@ -95,7 +96,8 @@ void WebCookieManager::deleteAllCookies(PAL::SessionID sessionID, CompletionHand
         return completionHandler();
 
     storageSession->deleteAllCookies([protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+        protectedThis->m_process->markCookieStorageDirty(sessionID);
+        completionHandler();
     });
 }
 
@@ -106,7 +108,8 @@ void WebCookieManager::deleteCookie(PAL::SessionID sessionID, const Cookie& cook
         return completionHandler();
 
     storageSession->deleteCookie(cookie, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+        protectedThis->m_process->markCookieStorageDirty(sessionID);
+        completionHandler();
     });
 }
 
@@ -117,7 +120,8 @@ void WebCookieManager::deleteAllCookiesModifiedSince(PAL::SessionID sessionID, W
         return completionHandler();
 
     storageSession->deleteAllCookiesModifiedSince(time, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
-        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+        protectedThis->m_process->markCookieStorageDirty(sessionID);
+        completionHandler();
     });
 }
 
@@ -150,7 +154,8 @@ void WebCookieManager::setCookie(PAL::SessionID sessionID, const Vector<Cookie>&
         storageSession->setCookie(cookie);
     storageSession->setCookiesVersion(cookiesVersion);
 
-    protect(m_process)->flushCookies(sessionID, WTF::move(completionHandler));
+    protect(m_process)->markCookieStorageDirty(sessionID);
+    completionHandler();
 }
 
 void WebCookieManager::setCookies(PAL::SessionID sessionID, const Vector<Cookie>& cookies, const URL& url, const URL& mainDocumentURL, CompletionHandler<void()>&& completionHandler)
@@ -160,7 +165,8 @@ void WebCookieManager::setCookies(PAL::SessionID sessionID, const Vector<Cookie>
         return completionHandler();
 
     storageSession->setCookies(cookies, url, mainDocumentURL);
-    protect(m_process)->flushCookies(sessionID, WTF::move(completionHandler));
+    protect(m_process)->markCookieStorageDirty(sessionID);
+    completionHandler();
 }
 
 void WebCookieManager::notifyCookiesDidChange(PAL::SessionID sessionID)
