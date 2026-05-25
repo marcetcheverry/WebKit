@@ -131,6 +131,12 @@ void WebCookieManager::setCookie(PAL::SessionID sessionID, const Vector<Cookie>&
         for (auto& cookie : cookies)
             storageSession->setCookie(cookie);
         storageSession->setCookiesVersion(cookiesVersion);
+#if PLATFORM(COCOA)
+        if (!sessionID.isEphemeral()) {
+            saveCookies(storageSession->nsCookieStorage().get(), WTF::move(completionHandler));
+            return;
+        }
+#endif
     } else
         RELEASE_LOG_ERROR(Storage, "%p - WebCookieManager::setCookie failed to set cookies and version (%" PRIu64 ") for session %" PRIu64, this, cookiesVersion, sessionID.toUInt64());
     completionHandler();
