@@ -1,0 +1,12 @@
+ .../NetworkProcess/Cookies/WebCookieManager.cpp    |  21 +
+ .../NetworkProcess/Cookies/WebCookieManager.h      |   8 +-
+ Source/WebKit/NetworkProcess/NetworkProcess.cpp    |   8 +-
+ .../NetworkSessionCreationParameters.h             |   2 +
+ ...tworkSessionCreationParameters.serialization.in |   1 +
+ Source/WebKit/UIProcess/API/APIHTTPCookieStore.cpp |  69 +-
+ Source/WebKit/UIProcess/API/APIHTTPCookieStore.h   |   3 +-
+ .../UIProcess/Network/NetworkProcessProxy.cpp      |   2 +-
+ .../UIProcess/WebsiteData/WebsiteDataStore.cpp     | 269 +++++++-
+ .../UIProcess/WebsiteData/WebsiteDataStore.h       |  19 +
+ .../Tests/WebKit/WKWebView/WKHTTPCookieStore.mm    | 697 +++++++++++++++++++++
+ 11 files changed, 1076 insertions(+), 23 deletions(-)

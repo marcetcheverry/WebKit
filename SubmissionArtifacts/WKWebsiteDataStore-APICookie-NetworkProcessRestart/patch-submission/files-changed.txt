@@ -1,0 +1,11 @@
+Source/WebKit/NetworkProcess/Cookies/WebCookieManager.cpp
+Source/WebKit/NetworkProcess/Cookies/WebCookieManager.h
+Source/WebKit/NetworkProcess/NetworkProcess.cpp
+Source/WebKit/NetworkProcess/NetworkSessionCreationParameters.h
+Source/WebKit/NetworkProcess/NetworkSessionCreationParameters.serialization.in
+Source/WebKit/UIProcess/API/APIHTTPCookieStore.cpp
+Source/WebKit/UIProcess/API/APIHTTPCookieStore.h
+Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+Source/WebKit/UIProcess/WebsiteData/WebsiteDataStore.cpp
+Source/WebKit/UIProcess/WebsiteData/WebsiteDataStore.h
+Tools/TestWebKitAPI/Tests/WebKit/WKWebView/WKHTTPCookieStore.mm

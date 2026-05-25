@@ -1,0 +1,5 @@
+Target simulator: 5A76965A-F22F-41FE-839F-4BC3E938C9AF
+Service not currently registered: system/com.apple.WebKit.Networking
+Service not currently registered: system/com.apple.WebKit.Networking.Development
+Killing CoreSimulator WebKit NetworkProcess pids: 49581 62288
+Done. Bring the app to the foreground or tap Reload to force WKWebView to relaunch networking.
