@@ -213,6 +213,7 @@ public:
     void isStorageSuspendedForTesting(PAL::SessionID, CompletionHandler<void(bool)>&&);
     void prepareToSuspend(bool isSuspensionImminent, MonotonicTime estimatedSuspendTime, CompletionHandler<void()>&&);
     void processDidResume(bool forForegroundActivity);
+    void flushCookies(PAL::SessionID, CompletionHandler<void()>&&);
 
     CacheModel cacheModel() const { return m_cacheModel; }
 
@@ -565,7 +566,6 @@ private:
     void allowSpecificHTTPSCertificateForHost(PAL::SessionID, const WebCore::CertificateInfo&, const String& host);
 #endif
     void allowTLSCertificateChainForLocalPCMTesting(PAL::SessionID, const WebCore::CertificateInfo&);
-    void flushCookies(PAL::SessionID, CompletionHandler<void()>&&);
     void flushNetworkProcessIPC(CompletionHandler<void()>&& completionHandler) { completionHandler(); }
 
     void addWebPageNetworkParameters(PAL::SessionID, WebPageProxyIdentifier, WebPageNetworkParameters&&);

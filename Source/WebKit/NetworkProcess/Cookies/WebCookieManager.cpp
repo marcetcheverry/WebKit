@@ -79,34 +79,46 @@ void WebCookieManager::getHostnamesWithCookies(PAL::SessionID sessionID, Complet
 
 void WebCookieManager::deleteCookiesForHostnames(PAL::SessionID sessionID, const Vector<String>& hostnames, CompletionHandler<void()>&& completionHandler)
 {
-    if (CheckedPtr storageSession = m_process->storageSession(sessionID))
-        storageSession->deleteCookiesForHostnames(hostnames, WTF::move(completionHandler));
-    else
-        completionHandler();
+    CheckedPtr storageSession = m_process->storageSession(sessionID);
+    if (!storageSession)
+        return completionHandler();
+
+    storageSession->deleteCookiesForHostnames(hostnames, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
+        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+    });
 }
 
 void WebCookieManager::deleteAllCookies(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
-    if (CheckedPtr storageSession = m_process->storageSession(sessionID))
-        storageSession->deleteAllCookies(WTF::move(completionHandler));
-    else
-        completionHandler();
+    CheckedPtr storageSession = m_process->storageSession(sessionID);
+    if (!storageSession)
+        return completionHandler();
+
+    storageSession->deleteAllCookies([protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
+        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+    });
 }
 
 void WebCookieManager::deleteCookie(PAL::SessionID sessionID, const Cookie& cookie, CompletionHandler<void()>&& completionHandler)
 {
-    if (CheckedPtr storageSession = m_process->storageSession(sessionID))
-        storageSession->deleteCookie(cookie, WTF::move(completionHandler));
-    else
-        completionHandler();
+    CheckedPtr storageSession = m_process->storageSession(sessionID);
+    if (!storageSession)
+        return completionHandler();
+
+    storageSession->deleteCookie(cookie, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
+        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+    });
 }
 
 void WebCookieManager::deleteAllCookiesModifiedSince(PAL::SessionID sessionID, WallTime time, CompletionHandler<void()>&& completionHandler)
 {
-    if (CheckedPtr storageSession = m_process->storageSession(sessionID))
-        storageSession->deleteAllCookiesModifiedSince(time, WTF::move(completionHandler));
-    else
-        completionHandler();
+    CheckedPtr storageSession = m_process->storageSession(sessionID);
+    if (!storageSession)
+        return completionHandler();
+
+    storageSession->deleteAllCookiesModifiedSince(time, [protectedThis = Ref { *this }, sessionID, completionHandler = WTF::move(completionHandler)]() mutable {
+        protectedThis->m_process->flushCookies(sessionID, WTF::move(completionHandler));
+    });
 }
 
 void WebCookieManager::getAllCookies(PAL::SessionID sessionID, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler)
@@ -127,20 +139,28 @@ void WebCookieManager::getCookies(PAL::SessionID sessionID, const URL& url, Comp
 
 void WebCookieManager::setCookie(PAL::SessionID sessionID, const Vector<Cookie>& cookies, uint64_t cookiesVersion, CompletionHandler<void()>&& completionHandler)
 {
-    if (CheckedPtr storageSession = m_process->storageSession(sessionID)) {
-        for (auto& cookie : cookies)
-            storageSession->setCookie(cookie);
-        storageSession->setCookiesVersion(cookiesVersion);
-    } else
+    CheckedPtr storageSession = m_process->storageSession(sessionID);
+    if (!storageSession) {
         RELEASE_LOG_ERROR(Storage, "%p - WebCookieManager::setCookie failed to set cookies and version (%" PRIu64 ") for session %" PRIu64, this, cookiesVersion, sessionID.toUInt64());
-    completionHandler();
+        completionHandler();
+        return;
+    }
+
+    for (auto& cookie : cookies)
+        storageSession->setCookie(cookie);
+    storageSession->setCookiesVersion(cookiesVersion);
+
+    protect(m_process)->flushCookies(sessionID, WTF::move(completionHandler));
 }
 
 void WebCookieManager::setCookies(PAL::SessionID sessionID, const Vector<Cookie>& cookies, const URL& url, const URL& mainDocumentURL, CompletionHandler<void()>&& completionHandler)
 {
-    if (CheckedPtr storageSession = m_process->storageSession(sessionID))
-        storageSession->setCookies(cookies, url, mainDocumentURL);
-    completionHandler();
+    CheckedPtr storageSession = m_process->storageSession(sessionID);
+    if (!storageSession)
+        return completionHandler();
+
+    storageSession->setCookies(cookies, url, mainDocumentURL);
+    protect(m_process)->flushCookies(sessionID, WTF::move(completionHandler));
 }
 
 void WebCookieManager::notifyCookiesDidChange(PAL::SessionID sessionID)
