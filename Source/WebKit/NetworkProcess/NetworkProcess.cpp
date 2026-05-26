@@ -259,13 +259,16 @@ void NetworkProcess::didClose(IPC::Connection&)
 {
     ASSERT(RunLoop::isMain());
 
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::didClose pid=%d sessionCount=%zu", getCurrentProcessID(), static_cast<size_t>(m_networkSessions.size()));
     auto callbackAggregator = CallbackAggregator::create([protectedThis = Ref { *this }] {
         ASSERT(RunLoop::isMain());
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::didClose finished cookie/storage sync pid=%d", getCurrentProcessID());
         protectedThis->m_didSyncCookiesForClose = true;
         protectedThis->stopRunLoopIfNecessary();
     });
 
     forEachNetworkSession([protectedThis = Ref { *this }, callbackAggregator = WTF::move(callbackAggregator)](auto& session) {
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::didClose flushing session=%" PRIu64 " pid=%d", session.sessionID().toUInt64(), getCurrentProcessID());
         protectedThis->platformFlushCookies(session.sessionID(), [callbackAggregator] { });
         session.storageManager().syncLocalStorage([callbackAggregator] { });
         session.notifyAdAttributionKitOfSessionTermination();
@@ -312,6 +315,9 @@ void NetworkProcess::lowMemoryHandler(Critical critical)
 void NetworkProcess::initializeNetworkProcess(NetworkProcessCreationParameters&& parameters, CompletionHandler<void()>&& completionHandler)
 {
     CompletionHandlerCallingScope callCompletionHandler(WTF::move(completionHandler));
+
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG_BUILD_MARKER A3E661F7-144E-4753-9EC6-B56663461A85: NetworkProcess::initializeNetworkProcess pid=%d websiteDataStoreCount=%zu", getCurrentProcessID(), static_cast<size_t>(parameters.websiteDataStoreParameters.size()));
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::initializeNetworkProcess pid=%d websiteDataStoreCount=%zu", getCurrentProcessID(), static_cast<size_t>(parameters.websiteDataStoreParameters.size()));
 
     applyProcessCreationParameters(WTF::move(parameters.auxiliaryProcessParameters));
 #if HAVE(SEC_KEY_PROXY)
@@ -529,11 +535,16 @@ auto NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier proce
 void NetworkProcess::addStorageSession(PAL::SessionID sessionID, const WebsiteDataStoreParameters& parameters)
 {
     auto addResult = m_networkStorageSessions.add(sessionID, nullptr);
-    if (!addResult.isNewEntry)
+    if (!addResult.isNewEntry) {
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::addStorageSession alreadyExists session=%" PRIu64 " ephemeral=%d pid=%d", sessionID.toUInt64(), sessionID.isEphemeral(), getCurrentProcessID());
         return;
+    }
+
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::addStorageSession begin session=%" PRIu64 " ephemeral=%d pid=%d cookiesVersion=%" PRIu64 " uiProcessCookieStorageIdentifierBytes=%zu", sessionID.toUInt64(), sessionID.isEphemeral(), getCurrentProcessID(), parameters.networkSessionParameters.cookiesVersion, static_cast<size_t>(parameters.uiProcessCookieStorageIdentifier.size()));
 
     if (parameters.networkSessionParameters.shouldUseTestingNetworkSession) {
         addResult.iterator->value = newTestingSession(sessionID);
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::addStorageSession testing session=%" PRIu64 " pid=%d", sessionID.toUInt64(), getCurrentProcessID());
         return;
     }
 
@@ -559,6 +570,7 @@ void NetworkProcess::addStorageSession(PAL::SessionID sessionID, const WebsiteDa
             uiProcessCookieStorage = adoptCF(_CFURLStorageSessionCopyCookieStorage(kCFAllocatorDefault, storageSession.get()));
     }
 
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::addStorageSession cocoa session=%" PRIu64 " ephemeral=%d hasCFURLStorageSession=%d hasCookieStorage=%d pid=%d", sessionID.toUInt64(), sessionID.isEphemeral(), !!storageSession, !!uiProcessCookieStorage, getCurrentProcessID());
     addResult.iterator->value = makeUnique<NetworkStorageSession>(sessionID, WTF::move(storageSession), WTF::move(uiProcessCookieStorage));
 #elif USE(CURL)
     if (!parameters.networkSessionParameters.alternativeServiceDirectory.isEmpty())
@@ -570,11 +582,13 @@ void NetworkProcess::addStorageSession(PAL::SessionID sessionID, const WebsiteDa
 #endif
 
     CheckedPtr { addResult.iterator->value.get() }->setCookiesVersion(parameters.networkSessionParameters.cookiesVersion);
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::addStorageSession end session=%" PRIu64 " cookiesVersion=%" PRIu64 " pid=%d", sessionID.toUInt64(), parameters.networkSessionParameters.cookiesVersion, getCurrentProcessID());
 }
 
 void NetworkProcess::addWebsiteDataStore(WebsiteDataStoreParameters&& parameters)
 {
     auto sessionID = parameters.networkSessionParameters.sessionID;
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::addWebsiteDataStore session=%" PRIu64 " ephemeral=%d pid=%d cookiesVersion=%" PRIu64, sessionID.toUInt64(), sessionID.isEphemeral(), getCurrentProcessID(), parameters.networkSessionParameters.cookiesVersion);
 #if PLATFORM(IOS_FAMILY)
     if (auto& handle = parameters.cookieStorageDirectoryExtensionHandle)
         SandboxExtension::consumePermanently(*handle);
@@ -2568,6 +2582,7 @@ void NetworkProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime e
     PCM::PersistentStore::prepareForProcessToSuspend([callbackAggregator] { });
 
     forEachNetworkSession([&] (auto& session) {
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::prepareToSuspend flushing cookies session=%" PRIu64 " pid=%d", session.sessionID().toUInt64(), getCurrentProcessID());
         platformFlushCookies(session.sessionID(), [callbackAggregator] { });
         session.storageManager().suspend([callbackAggregator] { });
     });
@@ -2578,6 +2593,7 @@ void NetworkProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime e
 
 void NetworkProcess::applicationDidEnterBackground()
 {
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::applicationDidEnterBackground pid=%d", getCurrentProcessID());
     m_downloadManager.applicationDidEnterBackground();
 }
 

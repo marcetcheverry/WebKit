@@ -38,6 +38,7 @@
 #import "WebPrivacyHelpers.h"
 #import <WebCore/AdvancedPrivacyProtections.h>
 #import <WebCore/AuthenticationChallenge.h>
+#import <WebCore/CookieJar.h>
 #import <WebCore/HTTPStatusCodes.h>
 #import <WebCore/NetworkStorageSession.h>
 #import <WebCore/NotImplemented.h>
@@ -81,6 +82,11 @@ inline static bool shouldBlockTrackersForThirdPartyCloaking(NSURLRequest *reques
 }
 
 #endif // HAVE(SYSTEM_SUPPORT_FOR_ADVANCED_PRIVACY_PROTECTIONS)
+
+static bool cookieHeaderContainsAtCookie(const String& cookieHeader)
+{
+    return cookieHeader.startsWith("at="_s) || cookieHeader.contains("; at="_s);
+}
 
 void enableAdvancedPrivacyProtections(NSMutableURLRequest *request, OptionSet<WebCore::AdvancedPrivacyProtections> policy)
 {
@@ -225,6 +231,16 @@ NetworkDataTaskCocoa::NetworkDataTaskCocoa(NetworkSession& session, NetworkDataT
 
     auto thirdPartyCookieBlockingDecision = requestThirdPartyCookieBlockingDecision(request);
     restrictRequestReferrerToOriginIfNeeded(request);
+
+    if (url.protocolIsInHTTPFamily()) {
+        CheckedPtr storageSession = protect(NetworkDataTask::networkSession())->networkStorageSession();
+        if (storageSession) {
+            auto [cookieHeader, secureCookiesAccessed] = storageSession->cookieRequestHeaderFieldValue(request.firstPartyForCookies(), WebCore::SameSiteInfo::create(request), request.url(), m_frameID, m_pageID, WebCore::CookieJar::shouldIncludeSecureCookies(request.url()), WebCore::ApplyTrackingPrevention::Yes, shouldRelaxThirdPartyCookieBlocking(), NetworkSession::isRequestToKnownCrossSiteTracker(request));
+            RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkDataTaskCocoa requestCookieHeader session=%" PRIu64 " task=%p mainFrameNavigation=%d urlHost=%" PUBLIC_LOG_STRING " firstPartyHost=%" PUBLIC_LOG_STRING " headerLength=%u hasAt=%d secureCookiesAccessed=%d cookiesVersion=%" PRIu64 " requiredCookiesVersion=%" PRIu64,
+                storageSession->sessionID().toUInt64(), this, parameters.isMainFrameNavigation, url.host().toString().utf8().data(), request.firstPartyForCookies().host().toString().utf8().data(), cookieHeader.length(), cookieHeaderContainsAtCookie(cookieHeader), secureCookiesAccessed, storageSession->cookiesVersion(), m_requiredCookiesVersion);
+        } else
+            RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkDataTaskCocoa requestCookieHeader noStorageSession mainFrameNavigation=%d urlHost=%" PUBLIC_LOG_STRING, parameters.isMainFrameNavigation, url.host().toString().utf8().data());
+    }
 
     RetainPtr<NSURLRequest> nsRequest = request.nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody);
     ASSERT(nsRequest);

@@ -239,9 +239,13 @@ void saveCookies(NSHTTPCookieStorage *cookieStorage, CompletionHandler<void()>&&
 {
     ASSERT(RunLoop::isMain());
     ASSERT(cookieStorage);
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: saveCookies start storage=%p", cookieStorage);
     [cookieStorage _saveCookies:makeBlockPtr([completionHandler = WTF::move(completionHandler)]() mutable {
         // CFNetwork may call the completion block on a background queue, so we need to redispatch to the main thread.
-        RunLoop::mainSingleton().dispatch(WTF::move(completionHandler));
+        RunLoop::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler)]() mutable {
+            RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: saveCookies completion");
+            completionHandler();
+        });
     }).get()];
 }
 
@@ -249,10 +253,13 @@ void NetworkProcess::platformFlushCookies(PAL::SessionID sessionID, CompletionHa
 {
     ASSERT(hasProcessPrivilege(ProcessPrivilege::CanAccessRawCookies));
     CheckedPtr networkStorageSession = storageSession(sessionID);
-    if (!networkStorageSession)
+    if (!networkStorageSession) {
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::platformFlushCookies noStorageSession session=%" PRIu64, sessionID.toUInt64());
         return completionHandler();
+    }
 
     RetainPtr cookieStorage = networkStorageSession->nsCookieStorage();
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcess::platformFlushCookies start session=%" PRIu64 " cookieStorage=%p", sessionID.toUInt64(), cookieStorage.get());
     saveCookies(cookieStorage.get(), WTF::move(completionHandler));
 }
 

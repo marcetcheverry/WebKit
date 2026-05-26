@@ -46,6 +46,12 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebCookieManager);
 
+static void logCookieForChewyDebug(ASCIILiteral operation, PAL::SessionID sessionID, const Cookie& cookie)
+{
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: WebCookieManager::%" PUBLIC_LOG_STRING " session=%" PRIu64 " cookie name=%" PUBLIC_LOG_STRING " domain=%" PUBLIC_LOG_STRING " path=%" PUBLIC_LOG_STRING " sessionOnly=%d hasExpires=%d expires=%f httpOnly=%d secure=%d",
+        operation.characters(), sessionID.toUInt64(), cookie.name.utf8().data(), cookie.domain.utf8().data(), cookie.path.utf8().data(), cookie.session, !!cookie.expires, cookie.expires.value_or(0), cookie.httpOnly, cookie.secure);
+}
+
 ASCIILiteral WebCookieManager::supplementName()
 {
     return "WebCookieManager"_s;
@@ -87,6 +93,7 @@ void WebCookieManager::deleteCookiesForHostnames(PAL::SessionID sessionID, const
 
 void WebCookieManager::deleteAllCookies(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: WebCookieManager::deleteAllCookies session=%" PRIu64, sessionID.toUInt64());
     if (CheckedPtr storageSession = m_process->storageSession(sessionID))
         storageSession->deleteAllCookies(WTF::move(completionHandler));
     else
@@ -95,6 +102,7 @@ void WebCookieManager::deleteAllCookies(PAL::SessionID sessionID, CompletionHand
 
 void WebCookieManager::deleteCookie(PAL::SessionID sessionID, const Cookie& cookie, CompletionHandler<void()>&& completionHandler)
 {
+    logCookieForChewyDebug("deleteCookie"_s, sessionID, cookie);
     if (CheckedPtr storageSession = m_process->storageSession(sessionID))
         storageSession->deleteCookie(cookie, WTF::move(completionHandler));
     else
@@ -114,6 +122,7 @@ void WebCookieManager::getAllCookies(PAL::SessionID sessionID, CompletionHandler
     Vector<Cookie> cookies;
     if (CheckedPtr storageSession = m_process->storageSession(sessionID))
         cookies = storageSession->getAllCookies();
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: WebCookieManager::getAllCookies session=%" PRIu64 " count=%zu hasAt=%d", sessionID.toUInt64(), static_cast<size_t>(cookies.size()), cookies.containsIf([](auto& cookie) { return cookie.name == "at"_s && !cookie.value.isEmpty(); }));
     completionHandler(WTF::move(cookies));
 }
 
@@ -127,9 +136,12 @@ void WebCookieManager::getCookies(PAL::SessionID sessionID, const URL& url, Comp
 
 void WebCookieManager::setCookie(PAL::SessionID sessionID, const Vector<Cookie>& cookies, uint64_t cookiesVersion, CompletionHandler<void()>&& completionHandler)
 {
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: WebCookieManager::setCookie session=%" PRIu64 " count=%zu version=%" PRIu64, sessionID.toUInt64(), static_cast<size_t>(cookies.size()), cookiesVersion);
     if (CheckedPtr storageSession = m_process->storageSession(sessionID)) {
-        for (auto& cookie : cookies)
+        for (auto& cookie : cookies) {
+            logCookieForChewyDebug("setCookie"_s, sessionID, cookie);
             storageSession->setCookie(cookie);
+        }
         storageSession->setCookiesVersion(cookiesVersion);
     } else
         RELEASE_LOG_ERROR(Storage, "%p - WebCookieManager::setCookie failed to set cookies and version (%" PRIu64 ") for session %" PRIu64, this, cookiesVersion, sessionID.toUInt64());

@@ -2951,7 +2951,15 @@ void WebsiteDataStore::resetResourceMonitorThrottlerForTesting(CompletionHandler
 
 void WebsiteDataStore::setCookies(Vector<WebCore::Cookie>&& cookies, CompletionHandler<void()>&& completionHandler)
 {
-    protect(networkProcess())->sendWithAsyncReply(Messages::WebCookieManager::SetCookie(m_sessionID, WTF::move(cookies), ++m_cookiesVersion), WTF::move(completionHandler));
+    Ref protectedNetworkProcess = networkProcess();
+    auto nextCookiesVersion = m_cookiesVersion + 1;
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG_BUILD_MARKER A3E661F7-144E-4753-9EC6-B56663461A85: WebsiteDataStore::setCookies session=%" PRIu64 " count=%zu version=%" PRIu64, m_sessionID.toUInt64(), static_cast<size_t>(cookies.size()), nextCookiesVersion);
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: WebsiteDataStore::setCookies session=%" PRIu64 " count=%zu version=%" PRIu64, m_sessionID.toUInt64(), static_cast<size_t>(cookies.size()), nextCookiesVersion);
+    for (auto& cookie : cookies) {
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: WebsiteDataStore::setCookies cookie name=%" PUBLIC_LOG_STRING " domain=%" PUBLIC_LOG_STRING " path=%" PUBLIC_LOG_STRING " sessionOnly=%d hasExpires=%d expires=%f httpOnly=%d secure=%d",
+            cookie.name.utf8().data(), cookie.domain.utf8().data(), cookie.path.utf8().data(), cookie.session, !!cookie.expires, cookie.expires.value_or(0), cookie.httpOnly, cookie.secure);
+    }
+    protectedNetworkProcess->sendWithAsyncReply(Messages::WebCookieManager::SetCookie(m_sessionID, WTF::move(cookies), ++m_cookiesVersion), WTF::move(completionHandler));
 }
 
 void WebsiteDataStore::setStorageAccessPermissionForTesting(bool granted, WebPageProxyIdentifier webPageProxyID, const String& topFrame, const String& subFrame, CompletionHandler<void()>&& completionHandler)

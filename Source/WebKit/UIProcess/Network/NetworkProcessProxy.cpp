@@ -502,8 +502,10 @@ void NetworkProcessProxy::didClose(IPC::Connection& connection)
 {
 #if OS(DARWIN)
     RELEASE_LOG_ERROR(Process, "%p - NetworkProcessProxy::didClose (Network Process %d crash)", this, connection.remoteProcessID());
+    RELEASE_LOG_ERROR(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcessProxy::didClose pid=%d", connection.remoteProcessID());
 #else
     RELEASE_LOG_ERROR(Process, "%p - NetworkProcessProxy::didClose (Network Process crash)", this);
+    RELEASE_LOG_ERROR(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcessProxy::didClose");
 #endif
 
     // This will cause us to be deleted.
@@ -1420,8 +1422,11 @@ void NetworkProcessProxy::addSession(WebsiteDataStore& store, SendParametersToNe
     // DispatchMessageEvenWhenWaitingForSyncReply is needed because session needs to be
     // added in network process before CreateNetworkConnectionToWebProcess, which has
     // DispatchMessageEvenWhenWaitingForSyncReply flag.
-    if (canSendMessage() && sendParametersToNetworkProcess == SendParametersToNetworkProcess::Yes)
-        send(Messages::NetworkProcess::AddWebsiteDataStore { store.parameters() }, 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
+    if (canSendMessage() && sendParametersToNetworkProcess == SendParametersToNetworkProcess::Yes) {
+        auto parameters = store.parameters();
+        RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcessProxy::addSession sending AddWebsiteDataStore session=%" PRIu64 " ephemeral=%d networkPid=%d cookiesVersion=%" PRIu64, parameters.networkSessionParameters.sessionID.toUInt64(), parameters.networkSessionParameters.sessionID.isEphemeral(), processID(), parameters.networkSessionParameters.cookiesVersion);
+        send(Messages::NetworkProcess::AddWebsiteDataStore { WTF::move(parameters) }, 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
+    }
 }
 
 void NetworkProcessProxy::removeSession(WebsiteDataStore& websiteDataStore, CompletionHandler<void(String&&)>&& completionHandler)
@@ -1928,11 +1933,13 @@ void NetworkProcessProxy::navigateServiceWorkerClient(WebCore::FrameIdentifier f
 
 void NetworkProcessProxy::applicationDidEnterBackground()
 {
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcessProxy::applicationDidEnterBackground pid=%d", processID());
     send(Messages::NetworkProcess::ApplicationDidEnterBackground(), 0);
 }
 
 void NetworkProcessProxy::applicationWillEnterForeground()
 {
+    RELEASE_LOG(Storage, "CHEWY_COOKIE_DEBUG: NetworkProcessProxy::applicationWillEnterForeground pid=%d", processID());
     send(Messages::NetworkProcess::ApplicationWillEnterForeground(), 0);
 }
 
