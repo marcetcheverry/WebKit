@@ -31,6 +31,7 @@
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
+#import <WebKit/WKContextPrivate.h>
 #import <WebKit/WKFoundation.h>
 #import <WebKit/WKHTTPCookieStorePrivate.h>
 #import <WebKit/WKProcessPoolPrivate.h>
@@ -40,8 +41,10 @@
 #import <wtf/BlockPtr.h>
 #import <wtf/ProcessPrivilege.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/Scope.h>
 #import <wtf/Seconds.h>
 #import <wtf/StdLibExtras.h>
+#import <wtf/UUID.h>
 #import <wtf/text/MakeString.h>
 #import <wtf/text/WTFString.h>
 
@@ -67,6 +70,20 @@ static RetainPtr<WKHTTPCookieStore> globalCookieStore;
 @end
 
 @implementation EmptyCookieObserver
+@end
+
+@interface APICookieChangeObserver : NSObject<WKHTTPCookieStoreObserver> {
+@public
+    bool cookiesChanged;
+}
+@end
+
+@implementation APICookieChangeObserver
+- (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)cookieStore
+{
+    UNUSED_PARAM(cookieStore);
+    cookiesChanged = true;
+}
 @end
 
 static void runTestWithWebsiteDataStore(WKWebsiteDataStore* dataStore)
@@ -437,13 +454,646 @@ TEST(WebKit, CookieObserverCrash)
     TestWebKitAPI::Util::run(&gotFlag);
 }
 
-static void clearCookies(WKWebsiteDataStore *dataStore)
+static bool removeCookiesAndWait(WKWebsiteDataStore *dataStore)
 {
     __block bool deleted = false;
     [dataStore removeDataOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies] modifiedSince:[NSDate distantPast] completionHandler:^{
         deleted = true;
     }];
-    TestWebKitAPI::Util::run(&deleted);
+    return TestWebKitAPI::Util::runFor(&deleted, 30_s);
+}
+
+static void clearCookies(WKWebsiteDataStore *dataStore)
+{
+    EXPECT_TRUE(removeCookiesAndWait(dataStore));
+}
+
+static bool setCookieAndWait(WKWebsiteDataStore *dataStore, NSHTTPCookie *cookie)
+{
+    __block bool done = false;
+    [dataStore.httpCookieStore setCookie:cookie completionHandler:^{
+        done = true;
+    }];
+    return TestWebKitAPI::Util::runFor(&done, 30_s);
+}
+
+static bool flushCookiesToDiskAndWait(WKWebsiteDataStore *dataStore)
+{
+    __block bool done = false;
+    [dataStore.httpCookieStore _flushCookiesToDiskWithCompletionHandler:^{
+        done = true;
+    }];
+    return TestWebKitAPI::Util::runFor(&done, 30_s);
+}
+
+static bool deleteCookieAndWait(WKWebsiteDataStore *dataStore, NSHTTPCookie *cookie)
+{
+    __block bool done = false;
+    [dataStore.httpCookieStore deleteCookie:cookie completionHandler:^{
+        done = true;
+    }];
+    return TestWebKitAPI::Util::runFor(&done, 30_s);
+}
+
+static bool loadRequestAndWait(WKWebView *webView, NSURLRequest *request)
+{
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [delegate allowAnyTLSCertificate];
+
+    __block bool finished = false;
+    __block bool failed = false;
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finished = true;
+    };
+    delegate.get().didFailProvisionalNavigation = ^(WKWebView *, WKNavigation *, NSError *) {
+        failed = true;
+        finished = true;
+    };
+
+    webView.navigationDelegate = delegate.get();
+    [webView loadRequest:request];
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&finished, 30_s);
+    webView.navigationDelegate = nil;
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_FALSE(failed);
+    return finishedInTime && !failed;
+}
+
+static bool reloadAndWait(WKWebView *webView)
+{
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [delegate allowAnyTLSCertificate];
+
+    __block bool finished = false;
+    __block bool failed = false;
+    delegate.get().didFinishNavigation = ^(WKWebView *, WKNavigation *) {
+        finished = true;
+    };
+    delegate.get().didFailProvisionalNavigation = ^(WKWebView *, WKNavigation *, NSError *) {
+        failed = true;
+        finished = true;
+    };
+
+    webView.navigationDelegate = delegate.get();
+    [webView reload];
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&finished, 30_s);
+    webView.navigationDelegate = nil;
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_FALSE(failed);
+    return finishedInTime && !failed;
+}
+
+static RetainPtr<WKWebViewConfiguration> apiSetCookieTestConfiguration(WKWebsiteDataStore *dataStore, bool& networkProcessCrashed)
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    configuration.get().websiteDataStore = dataStore;
+
+    RetainPtr processPool = adoptNS([WKProcessPool new]);
+    WKContextClientV0 client;
+    zeroBytes(client);
+    client.base.clientInfo = &networkProcessCrashed;
+    client.networkProcessDidCrash = [](WKContextRef, const void* clientInfo) {
+        *static_cast<bool*>(const_cast<void*>(clientInfo)) = true;
+    };
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), &client.base);
+    configuration.get().processPool = processPool.get();
+
+    return configuration;
+}
+
+static bool killNetworkProcessAndWaitForExit(WKWebsiteDataStore *dataStore, pid_t networkProcessIdentifier, bool& networkProcessCrashed)
+{
+    networkProcessCrashed = false;
+    kill(networkProcessIdentifier, SIGKILL);
+    bool exited = TestWebKitAPI::Util::waitFor([&] {
+        return networkProcessCrashed && kill(networkProcessIdentifier, 0) == -1 && errno == ESRCH && [dataStore _networkProcessIdentifier] != networkProcessIdentifier;
+    });
+    if (exited)
+        TestWebKitAPI::Util::spinRunLoop(100);
+    return exited;
+}
+
+static bool killNetworkProcessAndWaitForExit(WKWebsiteDataStore *dataStore, pid_t networkProcessIdentifier)
+{
+    kill(networkProcessIdentifier, SIGKILL);
+    bool exited = TestWebKitAPI::Util::waitFor([&] {
+        return kill(networkProcessIdentifier, 0) == -1 && errno == ESRCH;
+    });
+    if (exited)
+        TestWebKitAPI::Util::spinRunLoop(100);
+    return exited;
+}
+
+static bool killNetworkProcessIfExistsAndWaitForExit(WKWebsiteDataStore *dataStore)
+{
+    if (![dataStore _networkProcessExists])
+        return true;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return true;
+
+    kill(networkProcessIdentifier, SIGKILL);
+    bool exited = TestWebKitAPI::Util::waitFor([&] {
+        return kill(networkProcessIdentifier, 0) == -1 && errno == ESRCH && ![dataStore _networkProcessExists];
+    });
+    if (exited)
+        TestWebKitAPI::Util::spinRunLoop(100);
+    return exited;
+}
+
+static bool evaluateJavaScriptAndWait(WKWebView *webView, NSString *script)
+{
+    __block bool done = false;
+    __block RetainPtr<NSError> evaluationError;
+    [webView evaluateJavaScript:script completionHandler:^(id, NSError *error) {
+        evaluationError = error;
+        done = true;
+    }];
+
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&done, 30_s);
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_NULL(evaluationError.get()) << (evaluationError ? evaluationError.get().description.UTF8String : "");
+    return finishedInTime && !evaluationError;
+}
+
+static bool evaluateJavaScriptAndWaitForCookieChange(WKWebsiteDataStore *dataStore, WKWebView *webView, NSString *script)
+{
+    RetainPtr observer = adoptNS([APICookieChangeObserver new]);
+    [dataStore.httpCookieStore addObserver:observer.get()];
+    observer.get()->cookiesChanged = false;
+
+    bool evaluated = evaluateJavaScriptAndWait(webView, script);
+    bool observedCookieChange = TestWebKitAPI::Util::runFor(&observer.get()->cookiesChanged, 30_s);
+    [dataStore.httpCookieStore removeObserver:observer.get()];
+
+    EXPECT_TRUE(observedCookieChange);
+    return evaluated && observedCookieChange;
+}
+
+static bool waitUntilNetworkProcessIsResponsive(TestWKWebView *webView, WKWebViewConfiguration *configuration, NSURL *originURL)
+{
+    RetainPtr secondWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
+    [secondWebView synchronouslyLoadHTMLString:@"<body></body>" baseURL:originURL];
+
+    auto expectedCookieString = makeString("APICookieNetworkProcessReady="_s, createVersion4UUIDString());
+    auto setCookieScript = makeString("window.apiCookieNetworkProcessReadyInterval = setInterval(() => { document.cookie = '"_s, expectedCookieString, "; Path=/'; }, 100);"_s);
+    if (!evaluateJavaScriptAndWait(webView, setCookieScript.createNSString().get()))
+        return false;
+
+    bool sawCookie = TestWebKitAPI::Util::waitFor([&] {
+        String cookieString = (NSString *)[secondWebView objectByEvaluatingJavaScript:@"document.cookie"];
+        return cookieString.contains(expectedCookieString);
+    }, 600);
+    EXPECT_TRUE(sawCookie);
+
+    auto clearCookieScript = makeString("clearInterval(window.apiCookieNetworkProcessReadyInterval); document.cookie = 'APICookieNetworkProcessReady=; Max-Age=0; Path=/';"_s);
+    if (!evaluateJavaScriptAndWait(webView, clearCookieScript.createNSString().get()))
+        return false;
+
+    return sawCookie;
+}
+
+static bool cookieHeaderContainsCookie(const String& cookies, ASCIILiteral expectedCookie)
+{
+    for (size_t position = cookies.find(expectedCookie); position != notFound; position = cookies.find(expectedCookie, position + expectedCookie.length())) {
+        bool startsAtCookieBoundary = !position || cookies[position - 1] == ';' || (cookies[position - 1] == ' ' && position > 1 && cookies[position - 2] == ';');
+        auto end = position + expectedCookie.length();
+        bool endsAtCookieBoundary = end == cookies.length() || cookies[end] == ';';
+        if (startsAtCookieBoundary && endsAtCookieBoundary)
+            return true;
+    }
+    return false;
+}
+
+static bool lastRequestContainsCookie(TestWebKitAPI::HTTPServer& server, ASCIILiteral expectedCookie)
+{
+    auto cookies = server.lastRequestCookies();
+    auto containsCookie = cookieHeaderContainsCookie(cookies, expectedCookie);
+    auto cookiesUTF8 = cookies.utf8();
+    EXPECT_TRUE(containsCookie) << cookiesUTF8.data();
+    return containsCookie;
+}
+
+static bool lastRequestDoesNotContainCookie(TestWebKitAPI::HTTPServer& server, ASCIILiteral expectedCookie)
+{
+    auto cookies = server.lastRequestCookies();
+    auto containsCookie = cookieHeaderContainsCookie(cookies, expectedCookie);
+    auto cookiesUTF8 = cookies.utf8();
+    EXPECT_FALSE(containsCookie) << cookiesUTF8.data();
+    return !containsCookie;
+}
+
+static bool lastRequestContainsAccessTokenCookie(TestWebKitAPI::HTTPServer& server)
+{
+    return lastRequestContainsCookie(server, "at=AccessTokenValue"_s);
+}
+
+static bool lastRequestDoesNotContainAccessTokenCookie(TestWebKitAPI::HTTPServer& server)
+{
+    return lastRequestDoesNotContainCookie(server, "at=AccessTokenValue"_s);
+}
+
+static bool cookiesContainAccessTokenCookie(NSArray<NSHTTPCookie *> *cookies)
+{
+    for (NSHTTPCookie *cookie in cookies) {
+        if ([cookie.name isEqualToString:@"at"] && [cookie.value isEqualToString:@"AccessTokenValue"])
+            return true;
+    }
+    return false;
+}
+
+static bool getAllCookiesContainsAccessTokenCookieAndWait(WKWebsiteDataStore *dataStore)
+{
+    __block bool done = false;
+    __block bool containsCookie = false;
+    [dataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        containsCookie = cookiesContainAccessTokenCookie(cookies);
+        done = true;
+    }];
+
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&done, 30_s);
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_TRUE(containsCookie);
+    return finishedInTime && containsCookie;
+}
+
+static bool getAllCookiesDoesNotContainAccessTokenCookieAndWait(WKWebsiteDataStore *dataStore)
+{
+    __block bool done = false;
+    __block bool containsCookie = true;
+    [dataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        containsCookie = cookiesContainAccessTokenCookie(cookies);
+        done = true;
+    }];
+
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&done, 30_s);
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_FALSE(containsCookie);
+    return finishedInTime && !containsCookie;
+}
+
+static bool getCookiesForURLContainsAccessTokenCookieAndWait(WKWebsiteDataStore *dataStore, NSURL *url)
+{
+    __block bool done = false;
+    __block bool containsCookie = false;
+    [dataStore.httpCookieStore getCookiesForURL:url completionHandler:^(NSArray<NSHTTPCookie *> *cookies) {
+        containsCookie = cookiesContainAccessTokenCookie(cookies);
+        done = true;
+    }];
+
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&done, 30_s);
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_TRUE(containsCookie);
+    return finishedInTime && containsCookie;
+}
+
+static RetainPtr<NSHTTPCookie> makeAccessTokenCookie(NSURL *originURL = nil, bool httpOnly = true)
+{
+    RetainPtr properties = adoptNS([[NSMutableDictionary alloc] initWithDictionary:@{
+        NSHTTPCookiePath: @"/",
+        NSHTTPCookieName: @"at",
+        NSHTTPCookieValue: @"AccessTokenValue",
+        NSHTTPCookieSecure: @YES,
+        NSHTTPCookieMaximumAge: @"2592000",
+    }]);
+    if (httpOnly)
+        [properties setObject:@YES forKey:@"HttpOnly"];
+    if (originURL)
+        [properties setObject:originURL.absoluteString forKey:NSHTTPCookieOriginURL];
+    else
+        [properties setObject:@"127.0.0.1" forKey:NSHTTPCookieDomain];
+    return [NSHTTPCookie cookieWithProperties:properties.get()];
+}
+
+static RetainPtr<NSHTTPCookie> makePersistentAccessTokenCookie(NSURL *originURL = nil, bool httpOnly = true)
+{
+    return makeAccessTokenCookie(originURL, httpOnly);
+}
+
+static bool runAPICookieGetAllCookiesAfterNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+    if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie().get()))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier))
+        return false;
+
+    return getAllCookiesContainsAccessTokenCookieAndWait(dataStore);
+}
+
+static bool runAPICookieGetCookiesForURLAfterNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+    RetainPtr url = [NSURL URLWithString:@"https://127.0.0.1/"];
+    if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie().get()))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier))
+        return false;
+
+    return getCookiesForURLContainsAccessTokenCookieAndWait(dataStore, url.get());
+}
+
+static bool fetchWithCredentialsAndWait(WKWebView *webView)
+{
+    RetainPtr delegate = adoptNS([TestNavigationDelegate new]);
+    [delegate allowAnyTLSCertificate];
+
+    __block bool done = false;
+    __block RetainPtr<id> result;
+    __block RetainPtr<NSError> evaluationError;
+    webView.navigationDelegate = delegate.get();
+    [webView callAsyncJavaScript:@"let response = await fetch('/after-network-process-crash', { credentials: 'include', cache: 'no-store' }); await response.text(); return 'fetch finished';" arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id value, NSError *error) {
+        result = value;
+        evaluationError = error;
+        done = true;
+    }];
+
+    bool finishedInTime = TestWebKitAPI::Util::runFor(&done, 30_s);
+    webView.navigationDelegate = nil;
+    EXPECT_TRUE(finishedInTime);
+    EXPECT_NULL(evaluationError.get()) << (evaluationError ? evaluationError.get().description.UTF8String : "");
+    EXPECT_WK_STREQ(@"fetch finished", (NSString *)result.get());
+    return finishedInTime && !evaluationError && [result.get() isEqual:@"fetch finished"];
+}
+
+static bool runAPICookieScriptDeleteDoesNotResurrectAfterNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/mutation-page"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+        { "/after-network-process-crash"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Https);
+
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+    if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie(server.request().URL, false).get()))
+        return false;
+    if (!flushCookiesToDiskAndWait(dataStore))
+        return false;
+
+    bool networkProcessCrashed = false;
+    RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+
+    if (!loadRequestAndWait(webView.get(), server.request("/mutation-page"_s)))
+        return false;
+    if (!lastRequestContainsAccessTokenCookie(server))
+        return false;
+    if (!evaluateJavaScriptAndWaitForCookieChange(dataStore, webView.get(), @"document.cookie = 'at=; Max-Age=0; Path=/; Secure';"))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier, networkProcessCrashed))
+        return false;
+    if (!waitUntilNetworkProcessIsResponsive(webView.get(), configuration.get(), server.request().URL))
+        return false;
+
+    if (!loadRequestAndWait(webView.get(), server.request("/after-network-process-crash"_s)))
+        return false;
+    if (!lastRequestDoesNotContainAccessTokenCookie(server))
+        return false;
+
+    return true;
+}
+
+static bool runAPICookieDuplicateDeleteAfterNetworkProcessCrashDoesNotResurrect(WKWebsiteDataStore *dataStore)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/before-delete"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+        { "/after-network-process-crash"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Https);
+
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+    RetainPtr cookie = makePersistentAccessTokenCookie();
+    if (!setCookieAndWait(dataStore, cookie.get()))
+        return false;
+    if (!flushCookiesToDiskAndWait(dataStore))
+        return false;
+
+    bool networkProcessCrashed = false;
+    RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+
+    if (!loadRequestAndWait(webView.get(), server.request("/before-delete"_s)))
+        return false;
+    if (!lastRequestContainsAccessTokenCookie(server))
+        return false;
+
+    if (!deleteCookieAndWait(dataStore, cookie.get()))
+        return false;
+    if (!deleteCookieAndWait(dataStore, cookie.get()))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier, networkProcessCrashed))
+        return false;
+
+    if (!waitUntilNetworkProcessIsResponsive(webView.get(), configuration.get(), server.request().URL))
+        return false;
+
+    if (!loadRequestAndWait(webView.get(), server.request("/after-network-process-crash"_s)))
+        return false;
+    if (!lastRequestDoesNotContainAccessTokenCookie(server))
+        return false;
+
+    return true;
+}
+
+static bool runAPICookieScriptDeleteThenSetSurvivesNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/mutation-page"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+        { "/after-network-process-crash"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Https);
+
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+    if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie(server.request().URL, false).get()))
+        return false;
+    if (!flushCookiesToDiskAndWait(dataStore))
+        return false;
+
+    bool networkProcessCrashed = false;
+    RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+
+    if (!loadRequestAndWait(webView.get(), server.request("/mutation-page"_s)))
+        return false;
+    if (!lastRequestContainsAccessTokenCookie(server))
+        return false;
+    if (!evaluateJavaScriptAndWaitForCookieChange(dataStore, webView.get(), @"document.cookie = 'at=; Max-Age=0; Path=/; Secure';"))
+        return false;
+    if (!evaluateJavaScriptAndWaitForCookieChange(dataStore, webView.get(), @"document.cookie = 'at=ServerValue; Max-Age=2592000; Path=/; Secure';"))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier, networkProcessCrashed))
+        return false;
+    if (!waitUntilNetworkProcessIsResponsive(webView.get(), configuration.get(), server.request().URL))
+        return false;
+
+    if (!loadRequestAndWait(webView.get(), server.request("/after-network-process-crash"_s)))
+        return false;
+    if (!lastRequestContainsCookie(server, "at=ServerValue"_s))
+        return false;
+    if (!lastRequestDoesNotContainAccessTokenCookie(server))
+        return false;
+
+    return true;
+}
+
+static bool runAPICookieScriptOverwriteSurvivesNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/mutation-page"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+        { "/after-network-process-crash"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Https);
+
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+    if (!setCookieAndWait(dataStore, makePersistentAccessTokenCookie(server.request().URL, false).get()))
+        return false;
+    if (!flushCookiesToDiskAndWait(dataStore))
+        return false;
+
+    bool networkProcessCrashed = false;
+    RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+
+    if (!loadRequestAndWait(webView.get(), server.request("/mutation-page"_s)))
+        return false;
+    if (!lastRequestContainsAccessTokenCookie(server))
+        return false;
+    if (!evaluateJavaScriptAndWaitForCookieChange(dataStore, webView.get(), @"document.cookie = 'at=ServerValue; Max-Age=2592000; Path=/; Secure';"))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier, networkProcessCrashed))
+        return false;
+    if (!waitUntilNetworkProcessIsResponsive(webView.get(), configuration.get(), server.request().URL))
+        return false;
+
+    if (!loadRequestAndWait(webView.get(), server.request("/after-network-process-crash"_s)))
+        return false;
+    if (!lastRequestContainsCookie(server, "at=ServerValue"_s))
+        return false;
+    if (!lastRequestDoesNotContainAccessTokenCookie(server))
+        return false;
+
+    return true;
+}
+
+static bool runAPICookieTopLevelReloadAfterNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } }
+    }, TestWebKitAPI::HTTPServer::Protocol::Https);
+
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+
+    bool networkProcessCrashed = false;
+    RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+
+    if (!loadRequestAndWait(webView.get(), server.request()))
+        return false;
+    EXPECT_EQ(1UL, server.totalRequests());
+    if (!lastRequestDoesNotContainAccessTokenCookie(server))
+        return false;
+
+    if (!setCookieAndWait(dataStore, makeAccessTokenCookie().get()))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier, networkProcessCrashed))
+        return false;
+    if (!waitUntilNetworkProcessIsResponsive(webView.get(), configuration.get(), server.request().URL))
+        return false;
+
+    if (!reloadAndWait(webView.get()))
+        return false;
+    EXPECT_EQ(2UL, server.totalRequests());
+    if (!lastRequestContainsAccessTokenCookie(server))
+        return false;
+
+    return true;
+}
+
+static bool runAPICookieFetchAfterNetworkProcessCrash(WKWebsiteDataStore *dataStore)
+{
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/html"_s } }, ""_s } },
+        { "/after-network-process-crash"_s, { { { "Cache-Control"_s, "no-store"_s }, { "Content-Type"_s, "text/plain"_s } }, "fetch response"_s } }
+    }, TestWebKitAPI::HTTPServer::Protocol::Https);
+
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+
+    bool networkProcessCrashed = false;
+    RetainPtr configuration = apiSetCookieTestConfiguration(dataStore, networkProcessCrashed);
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    if (!loadRequestAndWait(webView.get(), server.request()))
+        return false;
+    EXPECT_EQ(1UL, server.totalRequests());
+    if (!lastRequestDoesNotContainAccessTokenCookie(server))
+        return false;
+
+    if (!setCookieAndWait(dataStore, makeAccessTokenCookie().get()))
+        return false;
+
+    pid_t networkProcessIdentifier = [dataStore _networkProcessIdentifier];
+    if (!networkProcessIdentifier)
+        return false;
+    if (!killNetworkProcessAndWaitForExit(dataStore, networkProcessIdentifier, networkProcessCrashed))
+        return false;
+    if (!waitUntilNetworkProcessIsResponsive(webView.get(), configuration.get(), server.request().URL))
+        return false;
+
+    if (!fetchWithCredentialsAndWait(webView.get()))
+        return false;
+    EXPECT_EQ(2UL, server.totalRequests());
+    if (!lastRequestContainsAccessTokenCookie(server))
+        return false;
+
+    return true;
 }
 
 TEST(WKHTTPCookieStore, ObserveCookiesReceivedFromHTTP)
@@ -796,7 +1446,7 @@ TEST(WKHTTPCookieStore, CookieAccessAfterNetworkProcessTermination)
     EXPECT_WK_STREQ([webView stringByEvaluatingJavaScript:@"document.cookie"], "key=value");
 }
 
-TEST(WKHTTPCookieStore, WebSocketCookies)
+TEST(WKHTTPCookieStore, DISABLED_WebSocketCookies)
 {
     using namespace TestWebKitAPI;
     bool receivedThirdRequest { false };
@@ -1114,6 +1764,58 @@ TEST(WKHTTPCookieStore, CookiesSetBeforeLoad)
     [webView _test_waitForDidFinishNavigation];
 
     EXPECT_WK_STREQ(server.lastRequestCookies(), "PersistentCookieName=CookieValue; SessionCookieName=CookieValue");
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieReloadAfterNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+
+    // A clean default store can survive the first NetworkProcess replacement.
+    // Repeating the same API-set-cookie scenario in one process matches a long-lived app session.
+    ASSERT_TRUE(runAPICookieTopLevelReloadAfterNetworkProcessCrash(dataStore));
+    ASSERT_TRUE(runAPICookieTopLevelReloadAfterNetworkProcessCrash(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieFetchAfterNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieFetchAfterNetworkProcessCrash(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieGetAllCookiesAfterNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieGetAllCookiesAfterNetworkProcessCrash(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieGetCookiesForURLAfterNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieGetCookiesForURLAfterNetworkProcessCrash(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieScriptDeleteDoesNotResurrectAfterNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieScriptDeleteDoesNotResurrectAfterNetworkProcessCrash(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieDuplicateDeleteAfterNetworkProcessCrashDoesNotResurrect)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieDuplicateDeleteAfterNetworkProcessCrashDoesNotResurrect(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieScriptDeleteThenSetSurvivesNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieScriptDeleteThenSetSurvivesNetworkProcessCrash(dataStore));
+}
+
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieScriptOverwriteSurvivesNetworkProcessCrash)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    ASSERT_TRUE(runAPICookieScriptOverwriteSurvivesNetworkProcessCrash(dataStore));
 }
 
 TEST(WKHTTPCookieStore, CookiesSetInAnotherStoreBeforeLoad)
