@@ -624,7 +624,9 @@ void WebFrame::didReceivePolicyDecision(uint64_t listenerID, PolicyDecision&& po
 {
     if (RefPtr page = m_page.get()) {
 #if ENABLE(APP_BOUND_DOMAINS)
-        page->setIsNavigatingToAppBoundDomain(policyDecision.isNavigatingToAppBoundDomain, Ref { *this });
+        // Preserve the top frame's app-bound state when a navigation is cancelled.
+        if (policyDecision.policyAction != PolicyAction::Ignore)
+            page->setIsNavigatingToAppBoundDomain(policyDecision.isNavigatingToAppBoundDomain, Ref { *this });
 #endif
         if (auto& message = policyDecision.consoleMessage)
             page->addConsoleMessage(m_frameID, message->messageSource, message->messageLevel, message->message);

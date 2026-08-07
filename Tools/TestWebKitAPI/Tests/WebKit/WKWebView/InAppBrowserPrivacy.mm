@@ -26,6 +26,9 @@
 #import "config.h"
 
 #import "Helpers/DeprecatedGlobalValues.h"
+#if PLATFORM(IOS_FAMILY)
+#import "Helpers/ios/IOSMouseEventTestHarness.h"
+#endif
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
@@ -111,6 +114,18 @@ static bool subFrameReceivedScriptSource = false;
         response = @"<body id = 'body'></body><iframe src='in-app-browser://apple.com/in-app-browser-privacy-test-user-script' id='nestedFrame'></iframe></body>";
     else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-user-script-nested-iframe"])
         response = @"<body id = 'body'></body><iframe src='in-app-browser://nonAppBoundDomain/in-app-browser-privacy-test-user-script-iframe' id='iframe'></iframe></body>";
+    else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-non-app-bound-iframe"])
+        response = @"<body><iframe src='in-app-browser://nonAppBoundDomain/in-app-browser-privacy-test-user-script' id='iframe'></iframe></body>";
+    else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-non-app-bound-iframe-with-fragment-link"])
+        response = @"<body><a id='fragment-link' href='#test' style='display:block;height:100px'>fragment navigation</a><iframe src='in-app-browser://nonAppBoundDomain/in-app-browser-privacy-test-user-script' id='iframe'></iframe></body>";
+    else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-non-app-bound-iframe-with-subframe-fragment-link"])
+        response = @"<body><iframe src='in-app-browser://nonAppBoundDomain/in-app-browser-privacy-test-user-script-with-fragment-link' id='iframe'></iframe></body>";
+    else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-fragment-link"])
+        response = @"<body><a id='fragment-link' href='#test' style='display:block;height:100px'>fragment navigation</a></body>";
+    else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-user-script-with-fragment-link"])
+        response = @"<body><a id='fragment-link' href='#test' style='display:block;height:100px'>subframe fragment navigation</a></body>";
+    else if ([task.request.URL.path isEqualToString:@"/in-app-browser-privacy-test-non-app-bound-link"])
+        response = @"<body><a href='in-app-browser://nonAppBoundDomain/in-app-browser-privacy-test-user-script' style='display:block;height:100px'>non-app-bound navigation</a></body>";
     else if (((id<WKURLSchemeTaskPrivate>)task)._frame.isMainFrame && [task.request.URL.path isEqualToString:@"/should-load-for-main-frame-only"])
         mainFrameReceivedScriptSource = true;
     else if ([task.request.URL.path isEqualToString:@"/should-load-for-main-frame-only"])
@@ -559,6 +574,285 @@ TEST(InAppBrowserPrivacy, AppBoundDomainCanAccessMessageHandlers)
     [webView performAfterReceivingMessage:@"Failed" action:^() {
         FAIL();
     }];
+
+    cleanUpInAppBrowserPrivacyTestSettings();
+}
+
+TEST(InAppBrowserPrivacy, CancelingAppBoundNavigationAfterNonAppBoundSubframePreservesMessageHandlers)
+{
+    initializeInAppBrowserPrivacyTestSettings();
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr schemeHandler = adoptNS([[InAppBrowserSchemeHandler alloc] init]);
+    [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"in-app-browser"];
+    [configuration setLimitsNavigationsToAppBoundDomains:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    [webView performAfterReceivingMessage:@"Unexpected" action:^{
+        FAIL();
+    }];
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    __block bool cancelledNavigation = false;
+    [navigationDelegate setDecidePolicyForNavigationAction:^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.absoluteString isEqualToString:@"in-app-browser://apple.com/app-bound-domain-load"]) {
+            EXPECT_TRUE(action.targetFrame.isMainFrame);
+            decisionHandler(WKNavigationActionPolicyCancel);
+            cancelledNavigation = true;
+            return;
+        }
+        decisionHandler(WKNavigationActionPolicyAllow);
+    }];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"in-app-browser://apple.com/in-app-browser-privacy-test-non-app-bound-iframe"]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    isDone = false;
+    [webView evaluateJavaScript:@"!!window.webkit.messageHandlers.testHandler" completionHandler:^(id result, NSError *error) {
+        EXPECT_FALSE(!!error);
+        EXPECT_TRUE([result boolValue]);
+        isDone = true;
+    }];
+    TestWebKitAPI::Util::run(&isDone);
+
+    __block bool requestedNavigation = false;
+    [webView evaluateJavaScript:@"location.href = 'in-app-browser://apple.com/app-bound-domain-load'" completionHandler:^(id, NSError *error) {
+        EXPECT_FALSE(!!error);
+        requestedNavigation = true;
+    }];
+    TestWebKitAPI::Util::run(&requestedNavigation);
+    TestWebKitAPI::Util::run(&cancelledNavigation);
+    TestWebKitAPI::Util::runFor(0.1_s);
+
+    isDone = false;
+    [webView evaluateJavaScript:@"!!window.webkit.messageHandlers.testHandler" completionHandler:^(id result, NSError *error) {
+        EXPECT_FALSE(!!error);
+        EXPECT_TRUE([result boolValue]);
+        isDone = true;
+    }];
+    TestWebKitAPI::Util::run(&isDone);
+
+    cleanUpInAppBrowserPrivacyTestSettings();
+}
+
+TEST(InAppBrowserPrivacy, FragmentNavigationAfterNonAppBoundSubframePreservesMessageHandlers)
+{
+    initializeInAppBrowserPrivacyTestSettings();
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr schemeHandler = adoptNS([[InAppBrowserSchemeHandler alloc] init]);
+    [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"in-app-browser"];
+    [configuration setLimitsNavigationsToAppBoundDomains:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) configuration:configuration.get()]);
+    [webView performAfterReceivingMessage:@"Unexpected" action:^{
+        FAIL();
+    }];
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    __block bool deferredFragmentNavigation = false;
+    __block bool allowedFragmentNavigation = false;
+    [navigationDelegate setDecidePolicyForNavigationAction:^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.fragment isEqualToString:@"test"]) {
+            deferredFragmentNavigation = true;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                decisionHandler(WKNavigationActionPolicyAllow);
+                allowedFragmentNavigation = true;
+            });
+            return;
+        }
+        decisionHandler(WKNavigationActionPolicyAllow);
+    }];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"in-app-browser://apple.com/in-app-browser-privacy-test-non-app-bound-iframe-with-fragment-link"]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    __block bool clickedFragmentLink = false;
+    [webView _simulateClickOverFirstMatchingTextInViewportWithUserInteraction:@"fragment navigation" completionHandler:^(BOOL success) {
+        EXPECT_TRUE(success);
+        clickedFragmentLink = true;
+    }];
+    TestWebKitAPI::Util::run(&clickedFragmentLink);
+    TestWebKitAPI::Util::run(&deferredFragmentNavigation);
+    TestWebKitAPI::Util::run(&allowedFragmentNavigation);
+
+    isDone = false;
+    [webView evaluateJavaScript:@"!!window.webkit.messageHandlers.testHandler" completionHandler:^(id result, NSError *error) {
+        EXPECT_FALSE(!!error);
+        EXPECT_TRUE([result boolValue]);
+        isDone = true;
+    }];
+    TestWebKitAPI::Util::run(&isDone);
+
+    cleanUpInAppBrowserPrivacyTestSettings();
+}
+
+TEST(InAppBrowserPrivacy, FragmentNavigationInNonAppBoundSubframeRemainsRestricted)
+{
+    initializeInAppBrowserPrivacyTestSettings();
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr schemeHandler = adoptNS([[InAppBrowserSchemeHandler alloc] init]);
+    [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"in-app-browser"];
+    [configuration setLimitsNavigationsToAppBoundDomains:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    __block RetainPtr<WKFrameInfo> nonAppBoundFrame;
+    __block bool deferredFragmentNavigation = false;
+    __block bool allowedFragmentNavigation = false;
+    [navigationDelegate setDecidePolicyForNavigationAction:^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.fragment isEqualToString:@"test"]) {
+            EXPECT_FALSE(action.targetFrame.isMainFrame);
+            nonAppBoundFrame = action.targetFrame;
+            deferredFragmentNavigation = true;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                decisionHandler(WKNavigationActionPolicyAllow);
+                allowedFragmentNavigation = true;
+            });
+            return;
+        }
+        decisionHandler(WKNavigationActionPolicyAllow);
+    }];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"in-app-browser://apple.com/in-app-browser-privacy-test-non-app-bound-iframe-with-subframe-fragment-link"]]];
+    [webView _test_waitForDidFinishNavigation];
+
+#if PLATFORM(IOS_FAMILY)
+    TestWebKitAPI::MouseEventTestHarness testHarness { webView.get() };
+    testHarness.mouseMove(20, 20);
+    testHarness.mouseDown();
+    testHarness.mouseUp();
+#else
+    __block bool clickedFragmentLink = false;
+    [webView _simulateClickOverFirstMatchingTextInViewportWithUserInteraction:@"subframe fragment navigation" completionHandler:^(BOOL success) {
+        EXPECT_TRUE(success);
+        clickedFragmentLink = true;
+    }];
+    TestWebKitAPI::Util::run(&clickedFragmentLink);
+#endif
+    [webView waitForPendingMouseEvents];
+    TestWebKitAPI::Util::run(&deferredFragmentNavigation);
+    TestWebKitAPI::Util::run(&allowedFragmentNavigation);
+
+    ASSERT_TRUE(!!nonAppBoundFrame);
+    isDone = false;
+    [webView callAsyncJavaScript:@"return location.href;" arguments:nil inFrame:nonAppBoundFrame.get() inContentWorld:WKContentWorld.defaultClientWorld completionHandler:^(id result, NSError *error) {
+        EXPECT_FALSE(!!result);
+        EXPECT_TRUE(!!error);
+        EXPECT_EQ(error.code, WKErrorJavaScriptAppBoundDomain);
+        isDone = true;
+    }];
+    TestWebKitAPI::Util::run(&isDone);
+
+    cleanUpInAppBrowserPrivacyTestSettings();
+}
+
+TEST(InAppBrowserPrivacy, AsynchronouslyAllowedNavigationAwayFromAppBoundDomainFails)
+{
+    initializeInAppBrowserPrivacyTestSettings();
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr schemeHandler = adoptNS([[InAppBrowserSchemeHandler alloc] init]);
+    [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"in-app-browser"];
+    [configuration setLimitsNavigationsToAppBoundDomains:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    __block bool deferredNavigation = false;
+    __block bool allowedNavigation = false;
+    __block bool navigationCompleted = false;
+    __block RetainPtr<NSError> navigationError;
+    [navigationDelegate setDecidePolicyForNavigationAction:^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.host caseInsensitiveCompare:@"nonappbounddomain"] == NSOrderedSame) {
+            EXPECT_TRUE(action.targetFrame.isMainFrame);
+            deferredNavigation = true;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                decisionHandler(WKNavigationActionPolicyAllow);
+                allowedNavigation = true;
+            });
+            return;
+        }
+        decisionHandler(WKNavigationActionPolicyAllow);
+    }];
+    [navigationDelegate setDidFinishNavigation:^(WKWebView *, WKNavigation *) {
+        navigationCompleted = true;
+    }];
+    [navigationDelegate setDidFailProvisionalNavigation:^(WKWebView *, WKNavigation *, NSError *error) {
+        navigationError = error;
+        navigationCompleted = true;
+    }];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"in-app-browser://apple.com/in-app-browser-privacy-test-non-app-bound-link"]]];
+    [webView _test_waitForDidFinishNavigation];
+    navigationCompleted = false;
+
+    __block bool clickedLink = false;
+    [webView _simulateClickOverFirstMatchingTextInViewportWithUserInteraction:@"non-app-bound navigation" completionHandler:^(BOOL success) {
+        EXPECT_TRUE(success);
+        clickedLink = true;
+    }];
+    TestWebKitAPI::Util::run(&clickedLink);
+    TestWebKitAPI::Util::run(&deferredNavigation);
+    TestWebKitAPI::Util::run(&allowedNavigation);
+    TestWebKitAPI::Util::run(&navigationCompleted);
+
+    ASSERT_TRUE(!!navigationError);
+    EXPECT_EQ(navigationError.get().code, WKErrorNavigationAppBoundDomain);
+
+    cleanUpInAppBrowserPrivacyTestSettings();
+}
+
+TEST(InAppBrowserPrivacy, FragmentNavigationWithoutSubframePreservesMessageHandlers)
+{
+    initializeInAppBrowserPrivacyTestSettings();
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    RetainPtr schemeHandler = adoptNS([[InAppBrowserSchemeHandler alloc] init]);
+    [configuration setURLSchemeHandler:schemeHandler.get() forURLScheme:@"in-app-browser"];
+    [configuration setLimitsNavigationsToAppBoundDomains:YES];
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 320, 480) configuration:configuration.get()]);
+    [webView performAfterReceivingMessage:@"Unexpected" action:^{
+        FAIL();
+    }];
+    RetainPtr navigationDelegate = adoptNS([[TestNavigationDelegate alloc] init]);
+    __block bool deferredFragmentNavigation = false;
+    __block bool allowedFragmentNavigation = false;
+    [navigationDelegate setDecidePolicyForNavigationAction:^(WKNavigationAction *action, void (^decisionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.fragment isEqualToString:@"test"]) {
+            deferredFragmentNavigation = true;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                decisionHandler(WKNavigationActionPolicyAllow);
+                allowedFragmentNavigation = true;
+            });
+            return;
+        }
+        decisionHandler(WKNavigationActionPolicyAllow);
+    }];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"in-app-browser://apple.com/in-app-browser-privacy-test-fragment-link"]]];
+    [webView _test_waitForDidFinishNavigation];
+
+    __block bool clickedFragmentLink = false;
+    [webView _simulateClickOverFirstMatchingTextInViewportWithUserInteraction:@"fragment navigation" completionHandler:^(BOOL success) {
+        EXPECT_TRUE(success);
+        clickedFragmentLink = true;
+    }];
+    TestWebKitAPI::Util::run(&clickedFragmentLink);
+    TestWebKitAPI::Util::run(&deferredFragmentNavigation);
+    TestWebKitAPI::Util::run(&allowedFragmentNavigation);
+
+    isDone = false;
+    [webView evaluateJavaScript:@"!!window.webkit.messageHandlers.testHandler" completionHandler:^(id result, NSError *error) {
+        EXPECT_FALSE(!!error);
+        EXPECT_TRUE([result boolValue]);
+        isDone = true;
+    }];
+    TestWebKitAPI::Util::run(&isDone);
 
     cleanUpInAppBrowserPrivacyTestSettings();
 }

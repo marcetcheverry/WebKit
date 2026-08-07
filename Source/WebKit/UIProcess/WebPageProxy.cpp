@@ -10072,8 +10072,10 @@ void WebPageProxy::decidePolicyForNavigationActionSync(IPC::Connection& connecti
         sender->send(WTF::move(policyDecision));
     });
 
-    // If the client did not respond synchronously, proceed with the load.
-    sender->send(PolicyDecision { isNavigatingToAppBoundDomain(), PolicyAction::Use, navigationID });
+    // This fixes iframe/fragment fallback poisoning for main-frame navigations without
+    // changing the fallback behavior for subframes.
+    auto appBoundDomainState = frame->isMainFrame() ? isTopFrameNavigatingToAppBoundDomain() : isNavigatingToAppBoundDomain();
+    sender->send(PolicyDecision { appBoundDomainState, PolicyAction::Use, navigationID });
 }
 
 void WebPageProxy::decidePolicyForNewWindowAction(IPC::Connection& connection, NavigationActionData&& navigationActionData, const String& frameName, CompletionHandler<void(PolicyDecision&&)>&& completionHandler)
