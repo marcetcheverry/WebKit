@@ -1794,6 +1794,24 @@ TEST(WKHTTPCookieStore, DefaultStoreAPICookieGetCookiesForURLAfterNetworkProcess
     ASSERT_TRUE(runAPICookieGetCookiesForURLAfterNetworkProcessCrash(dataStore));
 }
 
+TEST(WKHTTPCookieStore, DefaultStoreAPICookieSetCompletionAfterNetworkProcessLaunchFailureDoesNotSetCookie)
+{
+    WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
+    clearCookies(dataStore);
+    auto clearCookiesOnExit = makeScopeExit([dataStore] {
+        clearCookies(dataStore);
+    });
+
+    ASSERT_TRUE(killNetworkProcessIfExistsAndWaitForExit(dataStore));
+
+    // Deterministically exercise the same async-reply cancellation path as a NetworkProcess crash
+    // before WebCookieManager::setCookie handles the SetCookie IPC.
+    [WKWebsiteDataStore _makeNextNetworkProcessLaunchFailForTesting];
+    ASSERT_TRUE(setCookieAndWait(dataStore, makeAccessTokenCookie().get()));
+    ASSERT_TRUE(getAllCookiesDoesNotContainAccessTokenCookieAndWait(dataStore));
+}
+
+
 TEST(WKHTTPCookieStore, DefaultStoreAPICookieScriptDeleteDoesNotResurrectAfterNetworkProcessCrash)
 {
     WKWebsiteDataStore *dataStore = WKWebsiteDataStore.defaultDataStore;
